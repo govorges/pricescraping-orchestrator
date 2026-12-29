@@ -48,7 +48,8 @@ class PortainerProvider(Provisioner):
             base_url=f"{s.portainer_url.rstrip('/')}/api",
             headers={"X-API-Key": s.portainer_api_key},
             verify=s.portainer_verify_tls,
-            timeout=30.0,
+            # an unreachable Portainer should say so quickly, not hang the Worker nodes page
+            timeout=httpx.Timeout(30.0, connect=5.0),
         )
 
     def close(self) -> None:
