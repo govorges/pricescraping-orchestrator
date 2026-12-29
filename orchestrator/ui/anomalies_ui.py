@@ -23,18 +23,20 @@ from orchestrator.anomalies import (
     rules_for,
     save_rules,
 )
-from orchestrator.models import Anomaly, Category, Job, PriceObservation, QueryObject, Schedule
+from orchestrator.models import Anomaly, Category, Job, PriceObservation, QueryObject
+from orchestrator.runs import rerun
 from orchestrator.ui.views import _local_next, _query_map, _vendor_map
 
 bp = Blueprint("anomalies", __name__, template_folder="templates")
 
 KIND_LABELS = {
+    "target": "Target prices",
     "outlier": "Outlier listings",
     "move": "Median moves",
     "cut": "Listing price cuts",
     "health": "Scrape health",
 }
-KIND_TAGS = {"outlier": "outlier listing", "move": "median move", "cut": "price cut", "health": "scrape health"}
+KIND_TAGS = {"target": "target price", "outlier": "outlier listing", "move": "median move", "cut": "price cut", "health": "scrape health"}
 
 
 def open_count(db) -> int:
@@ -90,6 +92,9 @@ def _evidence(a: Anomaly) -> dict:
     if a.kind == "move" and d.get("series"):
         return {"line": {"points": [p["median"] for p in d["series"]], "dates": [p["at"] for p in d["series"]],
                          "ref": d.get("baseline"), "ref_label": f"{d.get('window_days', 7)}-day median"}}
+    if a.kind == "target" and d.get("series"):
+        return {"line": {"points": [p["price"] for p in d["series"]], "dates": [p["at"] for p in d["series"]],
+                         "ref": d["target"], "ref_label": "your target"}}
     if a.kind == "cut" and d.get("series"):
         return {"line": {"points": [p["price"] for p in d["series"]], "dates": [p["at"] for p in d["series"]],
                          "ref": d.get("median"), "ref_label": "run median"}}
@@ -140,7 +145,7 @@ def inbox():
         ctx = {
             "evidence": _evidence(selected),
             "obs": db.scalars(select(PriceObservation).where(PriceObservation.job_id == selected.job_id)).first(),
-            "schedule": db.get(Schedule, job.schedule_id) if job and job.schedule_id else None,
+            "can_rerun": job is not None,
         }
     return render_template(
         "anomalies.html", rows=rows, selected=selected, status=status, kind=kind, qid=qid, job_id=job_id,
@@ -159,12 +164,9 @@ def resolve_anomaly(aid: int):
     try:
         if action == "rerun":
             job = db.get(Job, a.job_id)
-            schedule = db.get(Schedule, job.schedule_id) if job and job.schedule_id else None
-            if schedule is None:
-                raise ValueError("this run didn't come from a schedule, so it can't be re-run from here")
-            from orchestrator.scheduler import enqueue_for_schedule
-
-            enqueue_for_schedule(db, schedule, scheduled_by="panel:anomaly-rerun")
+            if job is None:
+                raise ValueError("this run has been deleted, so it can't be re-run")
+            rerun(db, job, scheduled_by="panel:anomaly-rerun")
         label = resolve(db, a, action, phrase=request.form.get("phrase", ""))
         db.commit()
         flash(label, "ok")

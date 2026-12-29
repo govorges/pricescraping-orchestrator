@@ -353,7 +353,7 @@ main > h1:first-child + p, main > h1 + p.pagelead { color: var(--ink-muted); fon
 .pill--ok, .badge.ok         { background-color: var(--ok-soft);     color: var(--ok);     border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
 .pill--warn, .badge.partial  { background-color: var(--warn-soft);   color: var(--warn);   border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
 .pill--crit, .badge.error, .badge.dead { background-color: var(--crit-soft); color: var(--crit); border-color: color-mix(in srgb, var(--crit) 35%, transparent); }
-.pill--info, .badge.queued, .badge.running, .badge.local, .badge.auction {
+.pill--info, .badge.queued, .badge.running, .badge.local, .badge.portainer, .badge.auction {
   background-color: var(--accent-soft); color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 35%, transparent);
 }
 .badge.salad, .badge.buy_now { background-color: var(--ok-soft); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }

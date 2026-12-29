@@ -6,14 +6,12 @@ from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import select
 
 from orchestrator import get_db
+from orchestrator.api._args import int_arg
 from orchestrator.models import DroppedListing, Job, Listing, PriceObservation, QueryObject
-from orchestrator.queue import delete_message, purge_queue
+from orchestrator.runs import OPEN_STATUSES, cancel_run, purge_runs, rerun
 from orchestrator.timeutil import iso_utc
 
 bp = Blueprint("jobs", __name__, url_prefix="/api/v1")
-
-# statuses that mean "still on the queue, no worker has finished it"
-OPEN_STATUSES = ("queued", "running")
 
 
 def job_dict(j: Job) -> dict:
@@ -51,8 +49,8 @@ def dropped_dict(row: DroppedListing) -> dict:
 @bp.get("/jobs")
 def list_jobs():
     db = get_db()
-    limit = min(int(request.args.get("limit", 50)), 500)
-    offset = int(request.args.get("offset", 0))
+    limit = int_arg("limit", 50, hi=500)
+    offset = int_arg("offset", 0, hi=10**9)
     stmt = select(Job).order_by(Job.created_at.desc())
     if status := request.args.get("status"):
         stmt = stmt.where(Job.status == status)
@@ -64,31 +62,38 @@ def list_jobs():
 
 @bp.post("/jobs/<job_id>/cancel")
 def cancel_job(job_id: str):
-    """Pull a still-queued job off the stream and mark it ``canceled``."""
+    """Pull a still-open job off the stream and mark it ``canceled``."""
     db = get_db()
     j = db.get(Job, job_id)
     if j is None:
         return jsonify({"error": "not found"}), 404
     if j.status not in OPEN_STATUSES:
         return jsonify({"error": f"job is already {j.status!r}, nothing to cancel"}), 409
-    removed = 0
-    if j.msg_id:
-        removed = delete_message(j.msg_id, settings=current_app.config["SETTINGS"])
-    j.status = "canceled"
+    removed = cancel_run(db, j, settings=current_app.config["SETTINGS"])
     db.commit()
     return jsonify({**job_dict(j), "removed_from_stream": removed})
 
 
+@bp.post("/jobs/<job_id>/rerun")
+def rerun_job(job_id: str):
+    """Start a fresh run of the same product at the same vendor."""
+    db = get_db()
+    j = db.get(Job, job_id)
+    if j is None:
+        return jsonify({"error": "not found"}), 404
+    try:
+        fresh = rerun(db, j, scheduled_by="api:rerun", settings=current_app.config["SETTINGS"])
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 409
+    db.commit()
+    return jsonify(job_dict(fresh)), 202
+
+
 @bp.post("/queue/purge")
 def purge():
-    """Drop every undelivered job from the stream; mark those rows ``canceled``."""
-    settings = current_app.config["SETTINGS"]
+    """Drop every job no worker has claimed; mark those rows ``canceled``."""
     db = get_db()
-    removed = purge_queue(settings=settings)
-    canceled = 0
-    for j in db.scalars(select(Job).where(Job.status.in_(OPEN_STATUSES))).all():
-        j.status = "canceled"
-        canceled += 1
+    removed, canceled = purge_runs(db, settings=current_app.config["SETTINGS"])
     db.commit()
     return jsonify({"removed_from_stream": removed, "jobs_canceled": canceled})
 
@@ -134,9 +139,12 @@ def _obs_dict(o: PriceObservation) -> dict:
 
 @bp.get("/observations")
 def list_observations():
-    """Rows for the dashboard price chart. Filter by vendor_id / query_object_id / category_id."""
+    """Rows for the dashboard price chart: the most recent ``limit``, oldest first. Filter by
+    vendor_id / query_object_id / category_id; ``trusted=1`` leaves out runs excluded from trends."""
     db = get_db()
-    stmt = select(PriceObservation).order_by(PriceObservation.observed_at.asc())
+    stmt = select(PriceObservation).order_by(PriceObservation.observed_at.desc())
+    if request.args.get("trusted") == "1":
+        stmt = stmt.where(PriceObservation.excluded.is_(False), PriceObservation.status != "error")
     if vendor := request.args.get("vendor_id"):
         stmt = stmt.where(PriceObservation.vendor_id == vendor)
     if qo := request.args.get("query_object_id"):
@@ -144,6 +152,5 @@ def list_observations():
     if cat := request.args.get("category_id"):
         qids = db.scalars(select(QueryObject.id).where(QueryObject.category_id == cat)).all()
         stmt = stmt.where(PriceObservation.query_object_id.in_(qids or ["__none__"]))
-    limit = min(int(request.args.get("limit", 1000)), 5000)
-    rows = db.scalars(stmt.limit(limit)).all()
-    return jsonify([_obs_dict(o) for o in rows])
+    rows = db.scalars(stmt.limit(int_arg("limit", 1000))).all()
+    return jsonify([_obs_dict(o) for o in reversed(rows)])

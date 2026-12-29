@@ -25,6 +25,10 @@ def get_provisioner(settings: Settings | None = None) -> Provisioner:
         from orchestrator.provisioning.salad import SaladProvider
 
         return SaladProvider(settings)
+    if settings.provider == "portainer":
+        from orchestrator.provisioning.portainer import PortainerProvider
+
+        return PortainerProvider(settings)
     from orchestrator.provisioning.local import LocalProvider
 
     return LocalProvider(settings)

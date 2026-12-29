@@ -1,6 +1,6 @@
 [project]
 name = "pricescraping-orchestrator"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Dashboard + orchestration panel for the price-scraping platform: schedules jobs onto the queue, provisions worker nodes, ingests and stores results."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,14 +16,17 @@ dependencies = [
     "pydantic-settings==2.7.1",
     "docker==7.1.0",
     "python-dotenv==1.0.1",
+    "waitress==3.0.2",
 ]
 
 [project.optional-dependencies]
+postgres = ["psycopg[binary]==3.2.3"]
 dev = [
     "pytest==8.3.4",
     "fakeredis==2.26.2",
     "respx==0.22.0",
     "ruff==0.9.4",
+    "pytest-xdist==3.6.1",
 ]
 
 [project.scripts]
@@ -40,6 +43,9 @@ packages = [
     "orchestrator.provisioning",
     "orchestrator.ui",
 ]
+
+[tool.setuptools.dynamic]
+version = { attr = "orchestrator.version.__version__" }
 
 [tool.setuptools.package-data]
 "orchestrator.ui" = ["templates/*.html", "templates/partials/*.html", "static/*"]

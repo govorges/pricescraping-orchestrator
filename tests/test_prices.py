@@ -59,7 +59,7 @@ def test_deleting_a_listing_recomputes_every_run_it_was_in(client):
     assert _obs("r1").price_low == 189.0 and _obs("r2").price_low == 189.0
     with session_scope() as db:
         rows = db.query(Listing).filter_by(price=130.0).all()
-        assert rows and all(l.hidden and l.tracked_listing_id is None for l in rows)  # kept on the run, hidden
+        assert rows and all(x.hidden and x.tracked_listing_id is None for x in rows)  # kept on the run, hidden
 
 
 def test_deleting_a_runs_only_listing_clears_its_prices(client):

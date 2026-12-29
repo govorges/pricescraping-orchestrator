@@ -12,9 +12,8 @@
 {% block title %}Run {{ job.job_id[:8] }}{% endblock %}
 {% block heading %}{{ pname }} <span class="muted" style="font-weight:400">at</span> {{ vname }}{% endblock %}
 {% block action %}
-  {% if schedule %}
-  <form class="inline" method="post" action="{{ url_for('ui.run_schedule', sid=schedule.id) }}">
-    <input type="hidden" name="next" value="{{ request.path }}">
+  {% if product and job.vendor_id in vmap %}
+  <form class="inline" method="post" action="{{ url_for('ui.rerun_job', job_id=job.job_id) }}">
     <button class="btn ghost" type="submit" title="Run this product at this vendor again now">Re-run</button>
   </form>
   {% endif %}
@@ -36,6 +35,7 @@
     {{ job.created_at.strftime('%b %d, %H:%M') if job.created_at else '—' }} UTC
     {%- if job.duration_ms is not none %} · {{ '%.1fs' % (job.duration_ms / 1000) }}{% endif %}
     {%- if job.node_id %} · node <span class="mono">{{ job.node_id }}</span>{% endif %}
+    {%- if job.attempt and job.attempt > 1 %} · attempt {{ job.attempt }}{% endif %}
   </span>
 </div>
 

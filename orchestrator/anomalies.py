@@ -1,6 +1,6 @@
 """Anomaly detection: checks run against every ingested result.
 
-Four kinds, each with its own rule (see ``DEFAULT_RULES``):
+Five kinds, each with its own rule (see ``DEFAULT_RULES``):
 
 - ``outlier``: a kept listing priced far from its run's median -- usually not
   the product at all ("box only", a whole PC), and it drags the low price;
@@ -8,6 +8,7 @@ Four kinds, each with its own rule (see ``DEFAULT_RULES``):
   than usual, or climbs/falls steadily for several runs in a row;
 - ``cut``: a buy-it-now listing that got meaningfully cheaper and now sits at
   or under the product median -- a buying signal, not a data problem;
+- ``target``: a listing newly at or below the product's target price;
 - ``health``: a run that finished without errors but kept far fewer listings
   than usual, which usually means the vendor's page changed under the scraper.
 
@@ -37,13 +38,16 @@ from orchestrator.models import (
     TrackedListing,
 )
 from orchestrator.prices import recompute_for_tracked
+from orchestrator.timeutil import as_utc
 
 log = get_logger("orchestrator.anomalies")
 
-KINDS = ("outlier", "move", "cut", "health")
+KINDS = ("target", "outlier", "move", "cut", "health")
 SEVERITY_ORDER = {"high": 0, "med": 1, "low": 2}
 
 DEFAULT_RULES: dict[str, dict] = {
+    # flag a listing you can buy at or below the product's target price (set per product)
+    "target": {"enabled": True, "action": "flag"},
     # flag a listing priced below low_pct% or above high_pct% of its run's median
     "outlier": {"enabled": True, "low_pct": 45, "high_pct": 220, "auctions": "never", "action": "flag"},
     # flag a run whose median is min_pct% and swing_multiple x the usual
@@ -61,6 +65,7 @@ DEFAULT_RULES: dict[str, dict] = {
 
 # which values each action field may take, for validating form input
 ACTIONS = {
+    "target": ("flag", "log"),
     "outlier": ("flag", "hide"),
     "move": ("flag", "exclude"),
     "cut": ("flag", "log"),
@@ -126,7 +131,7 @@ def parse_rules_form(form, base: dict) -> dict:
         # marker tells "turned off" apart from "not on this form"
         if form.get(f"{kind}.present"):
             values["enabled"] = form.get(f"{kind}.enabled") == "on"
-        for field, current in list(values.items()):
+        for field in list(values):
             if field in ("enabled",):
                 continue
             raw = form.get(f"{kind}.{field}")
@@ -149,12 +154,6 @@ def parse_rules_form(form, base: dict) -> dict:
 
 
 # ---- history helpers ----------------------------------------------------------
-
-
-def _as_utc(dt: datetime | None) -> datetime | None:
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 def _clean_history(db: Session, obs: PriceObservation) -> list[PriceObservation]:
@@ -184,29 +183,29 @@ def _money(v: float) -> str:
 
 
 def _detect_outliers(obs: PriceObservation, listings: list[Listing], cfg: dict) -> list[dict]:
-    visible = [l for l in listings if not l.hidden]
+    visible = [x for x in listings if not x.hidden]
     if obs.price_median is None or len(visible) < _MIN_LISTINGS_FOR_OUTLIERS:
         return []
     median = obs.price_median
     low_line = median * cfg["low_pct"] / 100
     high_line = median * cfg["high_pct"] / 100
-    prices = [l.price for l in visible]
+    prices = [x.price for x in visible]
     found = []
-    for l in visible:
-        if l.tracked_listing_id is None:
+    for item in visible:
+        if item.tracked_listing_id is None:
             continue  # no stable identity to act on or dedupe by
-        auction = l.listing_type == "auction"
+        auction = item.listing_type == "auction"
         if auction and cfg["auctions"] == "never":
             continue
-        ratio = l.price / median if median else 1
-        if l.price < low_line:
+        ratio = item.price / median if median else 1
+        if item.price < low_line:
             below = round((1 - ratio) * 100)
             title = f"{'Auction' if auction else 'Listing'} priced {below}% below the median"
             severity = "low" if auction else ("high" if ratio < 0.25 else "med")
             side, line = "low", low_line
-            others = [(x.price, x.listing_type) for x in visible if x is not l and x.listing_type != "auction"]
+            others = [(x.price, x.listing_type) for x in visible if x is not item and x.listing_type != "auction"]
             effect = {"low_if_removed": min((p for p, _ in others), default=None)}
-        elif l.price > high_line:
+        elif item.price > high_line:
             title = f"{'Auction' if auction else 'Listing'} priced {ratio:.1f}× the median"
             severity = "low" if auction else ("high" if ratio > 3 else "med")
             side, line, effect = "high", high_line, {}
@@ -214,13 +213,13 @@ def _detect_outliers(obs: PriceObservation, listings: list[Listing], cfg: dict) 
             continue
         found.append({
             "kind": "outlier", "severity": severity, "title": title,
-            "tracked_listing_id": l.tracked_listing_id,
-            "dedupe_key": f"outlier:{obs.job_id}:{l.tracked_listing_id}",
-            "summary": f'"{l.title or "(untitled)"}" at {_money(l.price)} while this run\'s median is '
+            "tracked_listing_id": item.tracked_listing_id,
+            "dedupe_key": f"outlier:{obs.job_id}:{item.tracked_listing_id}",
+            "summary": f'"{item.title or "(untitled)"}" at {_money(item.price)} while this run\'s median is '
                        f"{_money(median)}.",
             "details": {
-                "listing_title": l.title, "link": l.link, "price": l.price, "median": median,
-                "listing_type": l.listing_type, "side": side, "threshold": round(line, 2),
+                "listing_title": item.title, "link": item.link, "price": item.price, "median": median,
+                "listing_type": item.listing_type, "side": side, "threshold": round(line, 2),
                 "rule_pct": cfg["low_pct"] if side == "low" else cfg["high_pct"],
                 "run_prices": sorted(prices)[:200], **effect,
             },
@@ -234,8 +233,8 @@ def _detect_move(obs: PriceObservation, history: list[PriceObservation], cfg: di
     series = [h for h in history if h.price_median is not None]
     if len(series) < _MIN_HISTORY:
         return []
-    at = _as_utc(obs.observed_at)
-    window = [h for h in series if _as_utc(h.observed_at) >= at - timedelta(days=cfg["window_days"])]
+    at = as_utc(obs.observed_at)
+    window = [h for h in series if as_utc(h.observed_at) >= at - timedelta(days=cfg["window_days"])]
     if len(window) < _MIN_HISTORY:
         window = series[-_MIN_HISTORY * 2:]
     baseline = statistics.median(h.price_median for h in window)
@@ -243,7 +242,7 @@ def _detect_move(obs: PriceObservation, history: list[PriceObservation], cfg: di
     steps = [abs(_pct(b.price_median, a.price_median)) for a, b in zip(tail, tail[1:], strict=False)]
     swing = max(statistics.mean(steps) if steps else 0.0, _SWING_FLOOR_PCT)
     move = _pct(obs.price_median, baseline)
-    recent = [{"at": _as_utc(h.observed_at).isoformat(), "median": h.price_median} for h in series[-13:]]
+    recent = [{"at": as_utc(h.observed_at).isoformat(), "median": h.price_median} for h in series[-13:]]
     recent.append({"at": at.isoformat(), "median": obs.price_median})
     kept_usual = statistics.mean(h.listings_kept or 0 for h in series[-_HEALTH_LOOKBACK:])
     base_details = {
@@ -296,8 +295,8 @@ def _detect_move(obs: PriceObservation, history: list[PriceObservation], cfg: di
 def _detect_cuts(db: Session, obs: PriceObservation, listings: list[Listing], cfg: dict) -> list[dict]:
     if obs.price_median is None:
         return []
-    candidates = {l.tracked_listing_id: l for l in listings
-                  if l.tracked_listing_id and l.listing_type == "buy_now" and not l.hidden}
+    candidates = {x.tracked_listing_id: x for x in listings
+                  if x.tracked_listing_id and x.listing_type == "buy_now" and not x.hidden}
     if not candidates:
         return []
     points = db.scalars(
@@ -310,29 +309,71 @@ def _detect_cuts(db: Session, obs: PriceObservation, listings: list[Listing], cf
         by_tracked.setdefault(p.tracked_listing_id, []).append(p)
     ceiling = obs.price_median * (1 + cfg["near_median_pct"] / 100)
     found = []
-    for tid, l in candidates.items():
+    for tid, item in candidates.items():
         history = by_tracked.get(tid, [])
         idx = next((i for i, p in enumerate(history) if p.job_id == obs.job_id), None)
         if not idx:  # not recorded for this run, or its first sighting
             continue
         before = history[idx - 1].price
-        drop = _pct(l.price, before)
-        if drop < -cfg["min_pct"] and l.price <= ceiling:
+        drop = _pct(item.price, before)
+        if drop < -cfg["min_pct"] and item.price <= ceiling:
             found.append({
                 "kind": "cut", "severity": "low",
                 "title": f"Listing price cut {abs(drop):.0f}%",
                 "tracked_listing_id": tid,
                 "dedupe_key": f"cut:{obs.job_id}:{tid}",
-                "summary": (f'"{l.title or "(untitled)"}" went from {_money(before)} to {_money(l.price)}; '
+                "summary": (f'"{item.title or "(untitled)"}" went from {_money(before)} to {_money(item.price)}; '
                             f"this run's median is {_money(obs.price_median)}."),
                 "details": {
-                    "listing_title": l.title, "link": l.link, "before": before, "price": l.price,
+                    "listing_title": item.title, "link": item.link, "before": before, "price": item.price,
                     "drop_pct": round(drop, 1), "median": obs.price_median,
-                    "series": [{"at": _as_utc(p.observed_at).isoformat(), "price": p.price}
+                    "series": [{"at": as_utc(p.observed_at).isoformat(), "price": p.price}
                                for p in history[:idx + 1][-20:]],
                 },
             })
     return found
+
+
+def _detect_target(db: Session, obs: PriceObservation, listings: list[Listing], rules: dict) -> list[dict]:
+    """The cheapest listing that has just come within the target price. Listings already there
+    last time stay quiet, and so do ones the outlier rule calls implausible for the product:
+    a $40 empty box is not a graphics card on sale."""
+    q = db.get(QueryObject, obs.query_object_id)
+    if q is None or not q.target_price:
+        return []
+    floor = 0.0
+    if rules["outlier"]["enabled"] and obs.price_median:
+        floor = obs.price_median * rules["outlier"]["low_pct"] / 100
+    hits = sorted(
+        (x for x in listings
+         if not x.hidden and x.listing_type != "auction" and floor <= x.price <= q.target_price),
+        key=lambda x: x.price,
+    )
+    for hit in hits:
+        history = db.scalars(
+            select(ListingPricePoint)
+            .where(ListingPricePoint.tracked_listing_id == hit.tracked_listing_id,
+                   ListingPricePoint.job_id != obs.job_id,
+                   ListingPricePoint.observed_at < obs.observed_at)
+            .order_by(ListingPricePoint.observed_at.asc())
+        ).all() if hit.tracked_listing_id else []
+        if history and history[-1].price <= q.target_price:
+            continue
+        points = [*((as_utc(p.observed_at), p.price) for p in history), (as_utc(obs.observed_at), hit.price)]
+        return [{
+            "kind": "target", "severity": "high",
+            "title": f"Listing at {_money(hit.price)}, within your {_money(q.target_price)} target",
+            "tracked_listing_id": hit.tracked_listing_id,
+            "dedupe_key": f"target:{obs.job_id}",
+            "summary": f'"{hit.title or "(untitled)"}" is available for {_money(hit.price)}.'
+                       + (f" {len(hits) - 1} more listing(s) are within the target too." if len(hits) > 1 else ""),
+            "details": {
+                "listing_title": hit.title, "link": hit.link, "price": hit.price, "target": q.target_price,
+                "median": obs.price_median, "within_target": len(hits),
+                "series": [{"at": at.isoformat(), "price": price} for at, price in points[-20:]],
+            },
+        }]
+    return []
 
 
 def _detect_health(obs: PriceObservation, history: list[PriceObservation], cfg: dict) -> list[dict]:
@@ -374,6 +415,8 @@ def detect(db: Session, obs: PriceObservation, rules: dict) -> list[dict]:
     found: list[dict] = []
     if rules["health"]["enabled"]:
         found += _detect_health(obs, history, rules["health"])
+    if rules["target"]["enabled"]:
+        found += _detect_target(db, obs, listings, rules)
     if rules["outlier"]["enabled"]:
         found += _detect_outliers(obs, listings, rules["outlier"])
     if rules["move"]["enabled"]:
@@ -414,7 +457,7 @@ def _auto_action(db: Session, a: Anomaly, obs: PriceObservation, cfg: dict) -> N
     elif a.kind in ("move", "health") and action == "exclude":
         obs.excluded = True
         a.details = {**(a.details or {}), "auto_excluded": True}
-    elif a.kind == "cut" and action == "log":
+    elif a.kind in ("cut", "target") and action == "log":
         a.status, a.resolution, a.reviewed_at = "reviewed", "Logged", datetime.now(timezone.utc)
 
 

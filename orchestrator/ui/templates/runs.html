@@ -13,21 +13,27 @@
     <div>
       <dt><span class="badge queued">queued</span></dt>
       <dd>Assembled and <code>XADD</code>-ed to the Redis stream. It stays here until a worker in the
-          <code>workers</code> consumer group picks it up. <b>If no worker is running it will sit here forever</b> —
-          the orchestrator does not time queued jobs out. Use <em>Cancel</em> / <em>Purge queue</em> below.</dd>
+          <code>workers</code> consumer group picks it up, however long that takes. Its schedule skips further
+          ticks until then, so no backlog builds up. Use <em>Cancel</em> / <em>Purge queue</em> below.</dd>
+    </div>
+    <div>
+      <dt><span class="badge running">running</span></dt>
+      <dd>A worker has claimed it. Updated every {{ config['SETTINGS'].reconcile_interval_s }} seconds, so a quick run may go straight
+          from queued to finished.</dd>
     </div>
     <div>
       <dt><span class="badge ok">ok</span> / <span class="badge partial">partial</span> / <span class="badge error">error</span></dt>
       <dd>A worker finished the scrape and POSTed a result to the ingest endpoint. <code>partial</code> = some
-          selectors failed or a challenge page was hit but listings were still extracted; <code>error</code> = the
-          scrape or delivery failed.</dd>
+          data is missing (a broken field selector, or a later results page that failed); <code>error</code> = nothing
+          usable came back, e.g. the vendor blocked the scrape or its page no longer matches the selectors.</dd>
     </div>
     <div>
       <dt><span class="badge dead">dead</span></dt>
       <dd>A worker <b>gave up</b> on the job: its payload was malformed, or it exceeded <code>MAX_ATTEMPTS</code>
-          reclaim cycles (a worker kept claiming it and never delivered a result). The worker moves it to the
-          <code>scrape.jobs.deadletter</code> stream and the reconcile loop flips this row to <code>dead</code>.
-          This is <b>not</b> set just because a job is slow or stuck queued.</dd>
+          reclaim cycles (a worker kept claiming it and never delivered a result), so it was moved to the
+          <code>{{ config['SETTINGS'].deadletter_stream }}</code> stream, where you can retry it. Also set when a run vanishes from
+          the queue without a result (<code>LostMessage</code>), e.g. because Redis lost its data.
+          It is <b>not</b> set just because a job is slow or stuck queued.</dd>
     </div>
     <div>
       <dt><span class="badge canceled">canceled</span></dt>
@@ -38,7 +44,7 @@
 
 <div class="tabs">
   <a href="{{ url_for('ui.runs') }}" class="{{ 'active' if not args.get('status') }}">all</a>
-  {% for s in ['queued', 'ok', 'partial', 'error', 'dead', 'canceled'] %}
+  {% for s in ['queued', 'running', 'ok', 'partial', 'error', 'dead', 'canceled'] %}
     <a href="{{ url_for('ui.runs', status=s) }}" class="{{ 'active' if args.get('status') == s }}">{{ 'dead-letter' if s == 'dead' else s }} ({{ counts.get(s, 0) }})</a>
   {% endfor %}
 </div>
@@ -48,19 +54,24 @@
   <header>
     <h2>Dead-letter stream</h2>
     <span class="sub">why a worker gave up on each run {{ hint("Malformed payload, or exceeded MAX_ATTEMPTS reclaim cycles without ever delivering a result. The matching run is marked 'dead'.") }}</span>
-    <span class="right"><span class="pill {{ 'pill--crit' if deadletter else '' }}">{{ deadletter | length }} entr{{ 'y' if deadletter | length == 1 else 'ies' }}</span></span>
+    <span class="right"><span class="pill {{ 'pill--crit' if deadletter else '' }}">{{ deadletter | length }} entr{{ 'y' if deadletter | length == 1 else 'ies' }}</span>
+      {% if deadletter %}<form class="inline" method="post" action="{{ url_for('ui.clear_deadletter_view') }}"
+            onsubmit="return confirm('Clear every dead-letter entry? The runs stay in the history as dead, but can then only be started again from their own page.')">
+        <button type="submit" class="btn ghost sm">Clear all</button></form>{% endif %}</span>
   </header>
   <div class="table-wrap"><table>
-    <thead><tr><th>Stream ID</th><th>Run</th><th>Reason</th></tr></thead>
+    <thead><tr><th>Stream ID</th><th>Run</th><th>Reason</th><th></th></tr></thead>
     <tbody>
       {% for d in deadletter %}
       <tr>
         <td class="mono">{{ d.id }}</td>
         <td class="mono">{% if d.job_id %}<a href="{{ url_for('ui.run_detail', job_id=d.job_id) }}">{{ d.job_id[:8] }}</a>{% else %}—{% endif %}</td>
         <td>{{ d.reason }}</td>
+        <td>{% if d.job_id %}<form class="inline" method="post" action="{{ url_for('ui.retry_deadletter_view', entry_id=d.id) }}">
+          <button type="submit" class="btn ghost sm">Retry</button></form>{% endif %}</td>
       </tr>
       {% else %}
-      <tr><td colspan="3" class="muted">empty — nothing has been dead-lettered</td></tr>
+      <tr><td colspan="4" class="muted">empty — nothing has been dead-lettered</td></tr>
       {% endfor %}
     </tbody>
   </table></div>
@@ -83,8 +94,8 @@
   </label>
   {{ sort_select(args.get('sort', ''), auto=True) }}
   <button type="button" class="btn danger toolbar-end"
-          onclick="if (confirm('Purge every queued run from the stream and mark those runs canceled?\\n\\nRunning/finished runs are untouched. Workers already mid-scrape will still deliver their result.')) { document.getElementById('purge-form').submit(); }">
-    Purge queue {{ hint("XDELs all undelivered entries from scrape.jobs and marks queued/running runs canceled. Use this to clear a backlog you enqueued by mistake or that no worker will ever process.") }}
+          onclick="if (confirm('Purge every queued run from the stream and mark those runs canceled?\\n\\nRunning and finished runs are untouched.')) { document.getElementById('purge-form').submit(); }">
+    Purge queue {{ hint("Removes every run no worker has picked up yet and marks it canceled. Use this to clear a backlog you enqueued by mistake or that no worker will ever process.") }}
   </button>
 </form>
 <form id="purge-form" method="post" action="{{ url_for('ui.purge_queue_view') }}" hidden></form>

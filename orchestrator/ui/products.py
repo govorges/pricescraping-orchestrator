@@ -13,6 +13,7 @@ from flask import Blueprint, abort, render_template, request
 from sqlalchemy import case, func, select
 
 from orchestrator import get_db
+from orchestrator.bands import bands_by_vendor
 from orchestrator.models import (
     Anomaly,
     Category,
@@ -23,7 +24,6 @@ from orchestrator.models import (
     Schedule,
     TrackedListing,
 )
-from orchestrator.bands import bands_by_vendor
 from orchestrator.ui.insights import _leaderboard, _query_insights
 from orchestrator.ui.views import (
     TRACKED_LISTING_SORTS,

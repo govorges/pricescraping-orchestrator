@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -31,8 +31,18 @@ def _make_engine(settings: Settings) -> Engine:
     kwargs: dict = {"future": True, "pool_pre_ping": True}
     if url.startswith("sqlite"):
         # allow use across the Flask request thread and the APScheduler threads
-        kwargs["connect_args"] = {"check_same_thread": False}
-    return create_engine(url, **kwargs)
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 15}
+    engine = create_engine(url, **kwargs)
+    if url.startswith("sqlite"):
+        event.listen(engine, "connect", _tune_sqlite)
+    return engine
+
+
+def _tune_sqlite(connection, _record) -> None:
+    """Let pages load while a result is being ingested: in SQLite's default journal mode a
+    writer blocks every reader, and the loser gets "database is locked"."""
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA synchronous=NORMAL")
 
 
 def init_engine(settings: Settings | None = None) -> Engine:

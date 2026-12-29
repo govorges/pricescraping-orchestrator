@@ -24,8 +24,8 @@ from orchestrator.benchmarks import (
 )
 from orchestrator.models import PriceObservation, QueryObject, Vendor
 from orchestrator.prices import recompute_observations
+from orchestrator.timeutil import as_utc
 from orchestrator.ui.insights import _export
-from orchestrator.ui.views import _as_utc
 
 bp = Blueprint("cpf", __name__, template_folder="templates")
 
@@ -41,7 +41,7 @@ def _latest_prices(db, vendor_id: str, price_field: str) -> dict[str, tuple[floa
         .where(PriceObservation.vendor_id == vendor_id, col.is_not(None), PriceObservation.excluded.is_(False))
         .order_by(PriceObservation.observed_at.asc())
     ).all()
-    return {qid: (price, _as_utc(at)) for qid, price, at in rows}
+    return {qid: (price, as_utc(at)) for qid, price, at in rows}
 
 
 def _latest_run_times(db, vendor_id: str) -> dict[str, object]:
@@ -53,7 +53,7 @@ def _latest_run_times(db, vendor_id: str) -> dict[str, object]:
         .where(PriceObservation.vendor_id == vendor_id)
         .group_by(PriceObservation.query_object_id)
     ).all()
-    return {qid: _as_utc(at) for qid, at in rows}
+    return {qid: as_utc(at) for qid, at in rows}
 
 
 def _default_vendor(db, vendors: list[Vendor]) -> str | None:

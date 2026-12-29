@@ -153,6 +153,11 @@
             <dt>Before</dt><dd class="tnum">{{ money(d.before) }}</dd>
             <dt>Now</dt><dd class="tnum">{{ money(d.price) }} <span class="muted">({{ '%+.0f%%' % d.drop_pct }})</span></dd>
             <dt>Run median</dt><dd class="tnum">{{ money(d.median) }}</dd>
+          {% elif a.kind == 'target' %}
+            <dt>Your target</dt><dd class="tnum">{{ money(d.target) }}</dd>
+            <dt>Now</dt><dd class="tnum">{{ money(d.price) }}</dd>
+            <dt>Run median</dt><dd class="tnum">{{ money(d.median) }}</dd>
+            <dt>Listings within target</dt><dd class="tnum">{{ d.within_target }}</dd>
           {% elif a.kind == 'health' %}
             <dt>Kept this run</dt><dd class="tnum">{{ d.kept }} of {{ d.found }} found</dd>
             <dt>Recent average</dt><dd class="tnum">{{ d.kept_avg | round | int }} kept</dd>
@@ -175,6 +180,7 @@
             {% if a.kind == 'outlier' %}Hiding it takes it out of this run's prices. An exclude phrase also stops listings like it coming back.
             {% elif a.kind == 'move' %}Check the run's listings. If the move is real, confirm it so it stays in the trend; if bad listings caused it, leave the run out of trends.
             {% elif a.kind == 'cut' %}Not a data problem — a listing got cheaper. Open it if you're buying, or dismiss the flag.
+            {% elif a.kind == 'target' %}Open the listing if you're buying. You won't be told about it again unless it leaves the target price and comes back.
             {% elif a.kind == 'health' %}{% if obs and obs.excluded %}This run is already left out of trends until you review it. {% endif %}Re-run it first; if it happens again, check the search phrase, excludes and the vendor's selectors.
             {% endif %}
           </p>
@@ -192,11 +198,11 @@
               <a class="btn sm" href="{{ url_for('ui.run_detail', job_id=a.job_id) }}">Review listings</a>
               {{ act('confirm', 'Real price move') }}
               {% if obs and not obs.excluded %}{{ act('exclude_run', 'Leave out of trends') }}{% endif %}
-            {% elif a.kind == 'cut' %}
+            {% elif a.kind in ('cut', 'target') %}
               {% if a.tracked_listing_id %}<a class="btn sm" href="{{ url_for('ui.tracked_listing_detail', tracked_id=a.tracked_listing_id) }}">Open listing</a>{% endif %}
               {{ act('dismiss', 'Dismiss') }}
             {% elif a.kind == 'health' %}
-              {% if schedule %}{{ act('rerun', 'Re-run now', primary=True) }}{% endif %}
+              {% if can_rerun %}{{ act('rerun', 'Re-run now', primary=True) }}{% endif %}
               {% if obs and obs.excluded %}{{ act('include_run', 'Keep in trends') }}{% else %}{{ act('exclude_run', 'Leave out of trends') }}{% endif %}
               {{ act('dismiss', 'Dismiss') }}
             {% endif %}

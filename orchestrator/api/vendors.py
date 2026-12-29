@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from orchestrator import get_db
+from orchestrator.api.schedules import _sync_scheduler
 from orchestrator.models import Vendor
 from orchestrator.schemas import VendorConfig
 
@@ -100,5 +101,6 @@ def delete_vendor(identifier: str):
     if v is None:
         return jsonify({"error": "not found"}), 404
     db.delete(v)
-    db.commit()
+    db.commit()  # its schedules go with it
+    _sync_scheduler()
     return "", 204

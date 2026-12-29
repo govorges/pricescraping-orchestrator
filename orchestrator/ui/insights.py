@@ -16,8 +16,8 @@ from sqlalchemy import func, select
 
 from orchestrator import get_db
 from orchestrator.models import Category, PriceObservation, QueryObject, TrackedListing
-from orchestrator.timeutil import iso_utc
-from orchestrator.ui.views import _active_listing_counts, _as_utc, _query_price_stats, _vendor_map
+from orchestrator.timeutil import as_utc, iso_utc
+from orchestrator.ui.views import _active_listing_counts, _query_price_stats
 
 bp = Blueprint("insights", __name__, template_folder="templates")
 
@@ -48,7 +48,7 @@ def price_summary(points, now: datetime | None = None) -> dict:
     by_vendor: dict[str, list[tuple[datetime, float]]] = {}
     for at, median, vendor in points:
         if median is not None:
-            by_vendor.setdefault(vendor, []).append((_as_utc(at), median))
+            by_vendor.setdefault(vendor, []).append((as_utc(at), median))
     if not by_vendor:
         return {"current": None, "change_7d": None, "change_30d": None,
                 "volatility": None, "spark": [], "vendors_in_current": 0}
@@ -110,7 +110,7 @@ def _leaderboard(db, category_id: str | None = None) -> list[dict]:
     ).all()
     by_qid: dict[str, list] = {}
     for qid, at, median, vendor in obs:
-        by_qid.setdefault(qid, []).append((_as_utc(at), median, vendor))
+        by_qid.setdefault(qid, []).append((as_utc(at), median, vendor))
 
     active_counts = _active_listing_counts(db)
     now = datetime.now(timezone.utc)

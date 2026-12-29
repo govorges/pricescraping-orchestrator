@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import select
 
 from orchestrator import get_db
+from orchestrator.api.schedules import _sync_scheduler
 from orchestrator.models import Category
 
 bp = Blueprint("categories", __name__, url_prefix="/api/v1/categories")
@@ -84,5 +85,6 @@ def delete_category(cid: str):
     if c is None:
         return jsonify({"error": "not found"}), 404
     db.delete(c)
-    db.commit()
+    db.commit()  # its schedules go with it
+    _sync_scheduler()
     return "", 204

@@ -148,7 +148,7 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   function load() {
     var qo = sel.value;
-    var url = "/api/v1/observations?limit=4000";
+    var url = "/api/v1/observations?trusted=1&limit=4000";
     if (qo.indexOf("cat:") === 0) url += "&category_id=" + encodeURIComponent(qo.slice(4));
     else if (qo !== "__all__") url += "&query_object_id=" + encodeURIComponent(qo);
     fetch(url).then(function (r) { return r.json(); }).then(function (rows) {

@@ -7,6 +7,7 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import select
 
 from orchestrator import get_db
+from orchestrator.api._args import int_arg
 from orchestrator.models import TrackedListing
 from orchestrator.timeutil import iso_utc
 
@@ -61,7 +62,7 @@ def list_tracked():
     if lt := request.args.get("listing_type"):
         stmt = stmt.where(TrackedListing.listing_type == lt)
     order = _SORTS.get(request.args.get("sort", "last_seen"), _SORTS["last_seen"])
-    limit = min(int(request.args.get("limit", 200)), 1000)
+    limit = int_arg("limit", 200, hi=1000)
     rows = db.scalars(stmt.order_by(order).limit(limit)).all()
     return jsonify([tracked_dict(t) for t in rows])
 

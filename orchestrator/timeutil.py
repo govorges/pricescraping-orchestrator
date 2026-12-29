@@ -1,16 +1,17 @@
-"""SQLite round-trips ``DateTime(timezone=True)`` values as naive datetimes, which
-would otherwise serialise as an offset-less ISO string. Browsers treat a
-timezone-less ISO datetime string as *local* time (`Date.parse`), which would
-skew every price-over-time chart by the viewer's UTC offset. Everything this
-app stores is UTC, so stamp the offset back on before serialising.
-"""
+"""UTC helpers. SQLite returns ``DateTime(timezone=True)`` values naive, so anything read
+back from the DB must be stamped before it is compared or serialised."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
 
-def iso_utc(dt: datetime | None) -> str | None:
+def as_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
-    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).isoformat()
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def iso_utc(dt: datetime | None) -> str | None:
+    dt = as_utc(dt)
+    return dt.isoformat() if dt else None

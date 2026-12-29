@@ -6,6 +6,9 @@ pydantic-settings model, parsed once via :func:`get_settings`.
 
 from __future__ import annotations
 
+import re
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -29,6 +32,9 @@ class Settings(BaseSettings):
     # ---- Scheduler ----
     scheduler_enabled: bool = True
     reconcile_interval_s: int = 30
+    # Delete runs and their listings after this many days; 0 keeps everything. Tracked
+    # listings and their price history are never deleted.
+    retention_days: int = Field(default=0, ge=0)
 
     # ---- Autoscaling ----
     autoscale_enabled: bool = False
@@ -37,11 +43,17 @@ class Settings(BaseSettings):
     autoscale_max_replicas: int = 10
 
     # ---- Node provisioning ----
-    provider: str = "local"  # local | salad
+    provider: Literal["local", "portainer", "salad"] = "local"
     worker_image: str = "pricescraping-worker:latest"
     worker_network: str = "pricescraping_default"
     worker_env_redis_url: str = "redis://redis:6379/0"
     worker_env_orchestrator_base_url: str = "http://orchestrator:8000"
+
+    # ---- Portainer ----
+    portainer_url: str = ""
+    portainer_api_key: str = ""
+    portainer_environments: str = ""  # comma-separated names or ids; blank = all it can see
+    portainer_verify_tls: bool = True
 
     # ---- SaladCloud ----
     salad_base_url: str = "https://api.salad.com/api/public"
@@ -49,6 +61,15 @@ class Settings(BaseSettings):
     salad_org: str = ""
     salad_project: str = ""
     salad_container_group_prefix: str = "pricescraping-worker"
+
+    # ---- Alerts ----
+    alert_webhook_url: str = ""
+    alert_min_severity: Literal["low", "med", "high"] = "high"
+    public_url: str = ""  # where people open the panel; used for links in alerts
+
+    # ---- Panel access ----
+    panel_username: str = "admin"
+    panel_password: str = ""  # blank = no sign-in
 
     # ---- Process ----
     host: str = "0.0.0.0"
@@ -78,6 +99,11 @@ def get_settings() -> Settings:
     if _settings is None:
         _settings = Settings()
     return _settings
+
+
+def mask_url_password(url: str) -> str:
+    """``scheme://user:secret@host`` -> ``scheme://user:***@host``, for showing on a page."""
+    return re.sub(r"(://[^:/@]*):[^@/]*@", r"\1:***@", url)
 
 
 def reset_settings_cache() -> None:

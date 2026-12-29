@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import select
 
 from orchestrator import get_db
+from orchestrator.api._args import int_arg
 from orchestrator.models import Job, Listing
 from orchestrator.prices import recompute_jobs
 
@@ -48,7 +49,7 @@ def list_listings():
     elif show == "hidden":
         stmt = stmt.where(Listing.hidden)
     order = _SORTS.get(request.args.get("sort", "newest"), _SORTS["newest"])
-    limit = min(int(request.args.get("limit", 200)), 1000)
+    limit = int_arg("limit", 200, hi=1000)
     rows = db.execute(stmt.order_by(order).limit(limit)).all()
     return jsonify([listing_dict(listing, job) for listing, job in rows])
 

@@ -17,8 +17,18 @@
       <td>{{ s.name }}</td>
       <td>{{ name_sub(s.vendor.name if s.vendor else None, s.vendor_id) }}</td>
       <td>{{ name_sub(s.query_object.content if s.query_object else None, s.query_object_id) }}</td>
-      <td class="mono">{{ s.cron }}</td>
-      <td>{{ 'yes' if s.enabled else 'no' }}</td>
+      <td>
+        <form class="inline" method="post" action="{{ url_for('ui.update_schedule', sid=s.id) }}">
+          <input class="mono" name="cron" value="{{ s.cron }}" required aria-label="Cron for schedule {{ s.id }}" size="12">
+          <button type="submit" class="btn ghost sm">Save</button>
+        </form>
+      </td>
+      <td>
+        <form class="inline" method="post" action="{{ url_for('ui.update_schedule', sid=s.id) }}">
+          <input type="hidden" name="enabled" value="{{ 0 if s.enabled else 1 }}">
+          <button type="submit" class="btn ghost sm">{{ 'Pause' if s.enabled else 'Resume' }}</button>
+        </form>
+      </td>
       <td class="muted">{{ s.last_run_at.strftime('%Y-%m-%d %H:%M') if s.last_run_at else '—' }}</td>
       <td class="muted">{{ s.next_run_at.strftime('%Y-%m-%d %H:%M') if s.next_run_at else '—' }}</td>
       <td>
@@ -38,7 +48,7 @@
 </table>
 
 <p class="muted">Cron fields fire only while a scheduler process is running (<span class="mono">python -m orchestrator --scheduler</span>).
-   "Run now" works regardless.</p>
+   "Run now" works regardless. A tick is skipped while the previous run is still open or the vendor is disabled.</p>
 
 <details class="panel">
   <summary>Add schedule</summary>
@@ -66,7 +76,7 @@
         <div class="cron-preview muted" style="margin-top:.3rem"></div>
       </div>
       <label>Enabled</label><input type="checkbox" name="enabled" checked>
-      <label>Options JSON {{ hint("Per-job overrides passed to the worker: engine, headless, nav_timeout_ms, request_delay_ms, max_listings, challenge_retries. Any omitted key falls back to the worker's env default.") }}<span class="subid">optional</span></label>
+      <label>Options JSON {{ hint("Per-job overrides passed to the worker: engine, headless, nav_timeout_ms, request_delay_ms, max_listings, max_pages, challenge_retries. Any omitted key falls back to the worker's env default.") }}<span class="subid">optional</span></label>
       <textarea name="options" style="min-height:5rem" placeholder='{"headless": true, "max_listings": 120}'></textarea>
     </div>
     <div class="formfoot"><button type="submit" class="btn">Create</button></div>
@@ -88,8 +98,18 @@
       <td>{{ cs.name }}</td>
       <td>{{ name_sub(cs.category.name if cs.category else None, cs.category_id) }} <span class="muted">({{ cs.category.queries | length if cs.category else 0 }} queries)</span></td>
       <td>{{ name_sub(cs.vendor.name, cs.vendor_id) if cs.vendor_id else 'all enabled vendors' }}</td>
-      <td class="mono">{{ cs.cron }}</td>
-      <td>{{ 'yes' if cs.enabled else 'no' }}</td>
+      <td>
+        <form class="inline" method="post" action="{{ url_for('ui.update_category_schedule', sid=cs.id) }}">
+          <input class="mono" name="cron" value="{{ cs.cron }}" required aria-label="Cron for schedule {{ cs.id }}" size="12">
+          <button type="submit" class="btn ghost sm">Save</button>
+        </form>
+      </td>
+      <td>
+        <form class="inline" method="post" action="{{ url_for('ui.update_category_schedule', sid=cs.id) }}">
+          <input type="hidden" name="enabled" value="{{ 0 if cs.enabled else 1 }}">
+          <button type="submit" class="btn ghost sm">{{ 'Pause' if cs.enabled else 'Resume' }}</button>
+        </form>
+      </td>
       <td class="muted">{{ cs.last_run_at.strftime('%Y-%m-%d %H:%M') if cs.last_run_at else '—' }}</td>
       <td class="muted">{{ cs.next_run_at.strftime('%Y-%m-%d %H:%M') if cs.next_run_at else '—' }}</td>
       <td>

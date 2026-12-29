@@ -93,7 +93,7 @@ class LocalProvider(Provisioner):
             ) from exc
 
     def _run_one(self, node_id: str, spec: NodeSpec, index: int) -> None:
-        name = f"{self._settings.salad_container_group_prefix}-{node_id}-{index}"
+        name = f"pricescraping-worker-{node_id}-{index}"
         log.info("starting worker container %s", name)
         try:
             self._client.containers.run(
@@ -104,6 +104,7 @@ class LocalProvider(Provisioner):
                 network=self._network_arg(),
                 labels={_MANAGED: "true", _NODE_ID: node_id},
                 restart_policy={"Name": "unless-stopped"},
+                init=True,  # reap the browser's child processes
             )
         except Exception as exc:  # noqa: BLE001 - clean up a partially-created container
             self._remove_quietly(name)
@@ -142,12 +143,6 @@ class LocalProvider(Provisioner):
             nid = c.labels.get(_NODE_ID, "unknown")
             by_node.setdefault(nid, []).append(c)
         return [self._node_info(nid, cs, "") for nid, cs in sorted(by_node.items())]
-
-    def get_node(self, node_id: str) -> NodeInfo:
-        containers = self._containers_for(node_id)
-        if not containers:
-            raise ProvisioningError(f"unknown node '{node_id}'")
-        return self._node_info(node_id, containers, "")
 
     def scale(self, node_id: str, replicas: int) -> NodeInfo:
         replicas = max(int(replicas), 0)

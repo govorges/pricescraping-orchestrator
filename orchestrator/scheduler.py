@@ -10,19 +10,23 @@ from __future__ import annotations
 import threading
 from datetime import datetime, timezone
 
+import redis
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from croniter import croniter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from orchestrator.autoscale import desired_replicas
-from orchestrator.bands import band_for
+from orchestrator import alerts
+from orchestrator.autoscale import desired_replicas, spread
 from orchestrator.db import session_scope
-from orchestrator.jobs import build_job
+from orchestrator.dbadmin import purge_old
 from orchestrator.logging import get_logger
-from orchestrator.models import CategorySchedule, Job, Node, Schedule, Vendor
-from orchestrator.queue import enqueue, read_deadletter, stream_stats
+from orchestrator.models import CategorySchedule, Schedule, Vendor
+from orchestrator.provisioning import NodeInfo, Provisioner, ProvisioningError
+from orchestrator.provisioning.sync import open_provisioner, sync_nodes
+from orchestrator.queue import stream_stats
+from orchestrator.runs import enqueue_run, has_open_run, reconcile_runs
 from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.scheduler")
@@ -32,6 +36,7 @@ _settings: Settings | None = None
 _lock = threading.Lock()
 
 _RECONCILE_ID = "reconcile"
+_RETENTION_ID = "retention"
 
 
 def _job_id_for(schedule_id: int) -> str:
@@ -42,42 +47,24 @@ def _job_id_for_category(category_schedule_id: int) -> str:
     return f"catschedule:{category_schedule_id}"
 
 
-# ---- job assembly shared by the cron tick and the API "run now" ----
+# ---- firing a schedule: shared by the cron tick and "run now" ----
 
 
 def enqueue_for_schedule(db: Session, schedule: Schedule, *, scheduled_by: str) -> tuple[str, str]:
-    """Build + enqueue one job for ``schedule`` and record a :class:`Job` row.
-
-    The caller owns the transaction (``db.commit()``).
-    """
-    settings = _settings or get_settings()
-    payload = build_job(
-        schedule.vendor,
-        schedule.query_object,
-        options=schedule.options or {},
-        scheduled_by=scheduled_by,
-        band=band_for(db, schedule.query_object, schedule.vendor_id),
+    """Enqueue one run for ``schedule``. The caller commits."""
+    job = enqueue_run(
+        db, schedule.vendor, schedule.query_object, options=schedule.options,
+        scheduled_by=scheduled_by, schedule_id=schedule.id, settings=_settings,
     )
-    msg_id = enqueue(payload, settings=settings)
+    _stamp(schedule)
+    return job.job_id, job.msg_id
 
-    db.add(
-        Job(
-            job_id=payload["job_id"],
-            schedule_id=schedule.id,
-            vendor_id=schedule.vendor_id,
-            query_object_id=schedule.query_object_id,
-            status="queued",
-            attempt=1,
-            scheduled_by=scheduled_by,
-            msg_id=msg_id,
-            created_at=datetime.now(timezone.utc),
-        )
-    )
+
+def _stamp(schedule: Schedule | CategorySchedule) -> None:
     now = datetime.now(timezone.utc)
     schedule.last_run_at = now
     if croniter.is_valid(schedule.cron):
         schedule.next_run_at = croniter(schedule.cron, now).get_next(datetime)
-    return payload["job_id"], msg_id
 
 
 def _run_schedule(schedule_id: int) -> None:
@@ -86,6 +73,14 @@ def _run_schedule(schedule_id: int) -> None:
             schedule = db.get(Schedule, schedule_id)
             if schedule is None or not schedule.enabled:
                 return
+            if not schedule.vendor.enabled:
+                log.info("schedule %s skipped: vendor %s is disabled", schedule_id, schedule.vendor_id)
+                return
+            if has_open_run(db, schedule.vendor_id, schedule.query_object_id):
+                # with no workers up, every tick would otherwise add to a pile of stale scrapes
+                log.warning("schedule %s skipped: its previous run is still open", schedule_id)
+                _stamp(schedule)
+                return
             job_id, msg_id = enqueue_for_schedule(db, schedule, scheduled_by="scheduler:cron")
             log.info("schedule %s enqueued job %s (%s)", schedule_id, job_id, msg_id)
     except Exception:
@@ -93,42 +88,25 @@ def _run_schedule(schedule_id: int) -> None:
 
 
 def enqueue_for_category_schedule(
-    db: Session, cs: CategorySchedule, *, scheduled_by: str
+    db: Session, cs: CategorySchedule, *, scheduled_by: str, skip_open: bool = False
 ) -> list[tuple[str, str]]:
-    """Fan out one job per (vendor, query object) pair for a category schedule.
-
-    The caller owns the transaction (``db.commit()``).
-    """
-    settings = _settings or get_settings()
+    """Fan out one run per (vendor, query object) pair for a category schedule, leaving out
+    pairs that still have a run open when ``skip_open``. The caller commits."""
     vendors = (
         [cs.vendor] if cs.vendor_id
-        else list(db.scalars(select(Vendor).where(Vendor.enabled.is_(True))).all())
+        else db.scalars(select(Vendor).where(Vendor.enabled.is_(True))).all()
     )
-    queries = list(cs.category.queries or [])
     out: list[tuple[str, str]] = []
-    now = datetime.now(timezone.utc)
     for vendor in vendors:
-        for query in queries:
-            payload = build_job(vendor, query, options=cs.options or {}, scheduled_by=scheduled_by,
-                                band=band_for(db, query, vendor.identifier))
-            msg_id = enqueue(payload, settings=settings)
-            db.add(
-                Job(
-                    job_id=payload["job_id"],
-                    category_schedule_id=cs.id,
-                    vendor_id=vendor.identifier,
-                    query_object_id=query.id,
-                    status="queued",
-                    attempt=1,
-                    scheduled_by=scheduled_by,
-                    msg_id=msg_id,
-                    created_at=now,
-                )
+        for query in cs.category.queries:
+            if skip_open and has_open_run(db, vendor.identifier, query.id):
+                continue
+            job = enqueue_run(
+                db, vendor, query, options=cs.options, scheduled_by=scheduled_by,
+                category_schedule_id=cs.id, settings=_settings,
             )
-            out.append((payload["job_id"], msg_id))
-    cs.last_run_at = now
-    if croniter.is_valid(cs.cron):
-        cs.next_run_at = croniter(cs.cron, now).get_next(datetime)
+            out.append((job.job_id, job.msg_id))
+    _stamp(cs)
     return out
 
 
@@ -138,7 +116,10 @@ def _run_category_schedule(category_schedule_id: int) -> None:
             cs = db.get(CategorySchedule, category_schedule_id)
             if cs is None or not cs.enabled:
                 return
-            jobs = enqueue_for_category_schedule(db, cs, scheduled_by="scheduler:cron")
+            if cs.vendor and not cs.vendor.enabled:
+                log.info("category schedule %s skipped: vendor %s is disabled", cs.id, cs.vendor_id)
+                return
+            jobs = enqueue_for_category_schedule(db, cs, scheduled_by="scheduler:cron", skip_open=True)
             log.info("category schedule %s enqueued %d job(s)", category_schedule_id, len(jobs))
     except Exception:
         log.exception("category schedule %s tick failed", category_schedule_id)
@@ -150,71 +131,41 @@ def _run_category_schedule(category_schedule_id: int) -> None:
 def _reconcile() -> None:
     settings = _settings or get_settings()
     try:
-        _sweep_deadletter(settings)
+        _reconcile_open_runs(settings)
+    except redis.RedisError as exc:
+        log.warning("open runs not reconciled, Redis is unavailable: %s", exc)
     except Exception:
-        log.exception("deadletter sweep failed")
+        log.exception("run reconcile failed")
     try:
         _reconcile_nodes(settings)
     except Exception:
         log.exception("node reconcile failed")
 
 
-def _sweep_deadletter(settings: Settings) -> None:
-    dead = read_deadletter(200, settings=settings)
-    if not dead:
-        return
-    ids = [d["job_id"] for d in dead if d.get("job_id")]
-    if not ids:
-        return
+def _reconcile_open_runs(settings: Settings) -> None:
     with session_scope() as db:
-        for job in db.scalars(select(Job).where(Job.job_id.in_(ids))).all():
-            if job.status not in ("ok", "partial", "error", "dead"):
-                job.status = "dead"
+        died = reconcile_runs(db, settings=settings)
+        event = alerts.dead_runs_event(died, settings) if died else None
+    if event:
+        alerts.send([event], settings)
 
 
 def _reconcile_nodes(settings: Settings) -> None:
-    from orchestrator.provisioning import ProvisioningError, get_provisioner
-
     try:
-        provisioner = get_provisioner(settings)
+        with open_provisioner(settings) as provisioner:
+            nodes = provisioner.list_nodes()
+            with session_scope() as db:
+                sync_nodes(db, nodes, settings.provider)
+            if settings.autoscale_enabled:
+                _autoscale(settings, provisioner, nodes)
     except ProvisioningError as exc:
-        log.debug("no provisioner available: %s", exc)
-        return
-
-    try:
-        nodes = provisioner.list_nodes()
-    finally:
-        provisioner.close()
-
-    now = datetime.now(timezone.utc)
-    with session_scope() as db:
-        seen = set()
-        for info in nodes:
-            seen.add(info.id)
-            row = db.get(Node, info.id) or Node(id=info.id)
-            row.provider = info.provider
-            row.status = info.status
-            row.replicas_desired = info.replicas_desired
-            row.replicas_running = info.replicas_running
-            row.image = info.image or row.image
-            row.meta = info.meta
-            row.last_seen_at = now
-            db.add(row)
-        for row in db.scalars(select(Node)).all():
-            if row.id not in seen and row.provider == settings.provider:
-                row.status = "gone"
-                row.replicas_running = 0
-
-    if settings.autoscale_enabled:
-        _autoscale(settings, nodes)
+        log.debug("nodes not reconciled: %s", exc)
 
 
-def _autoscale(settings: Settings, nodes: list) -> None:
-    from orchestrator.provisioning import get_provisioner
-
+def _autoscale(settings: Settings, provisioner: Provisioner, nodes: list[NodeInfo]) -> None:
     stats = stream_stats(settings=settings)
     want = desired_replicas(
-        stats["depth"],
+        stats["waiting"],
         stats["pending"],
         per_replica_target=settings.autoscale_per_replica_target,
         min_replicas=settings.autoscale_min_replicas,
@@ -223,15 +174,24 @@ def _autoscale(settings: Settings, nodes: list) -> None:
     if not nodes:
         log.info("autoscale: want %d replicas but no node exists to scale", want)
         return
-    target = nodes[0]
-    if target.replicas_desired == want:
-        return
-    log.info("autoscale: node %s %d -> %d replicas", target.id, target.replicas_desired, want)
-    provisioner = get_provisioner(settings)
+    for node, share in zip(nodes, spread(want, len(nodes)), strict=True):
+        share = max(share, provisioner.min_replicas)
+        if node.replicas_desired == share:
+            continue
+        log.info("autoscale: node %s %d -> %d replicas", node.id, node.replicas_desired, share)
+        try:
+            provisioner.scale(node.id, share)
+        except ProvisioningError as exc:  # one bad machine must not stop the others
+            log.warning("autoscale: could not scale %s: %s", node.id, exc)
+
+
+def _purge_expired() -> None:
+    settings = _settings or get_settings()
     try:
-        provisioner.scale(target.id, want)
-    finally:
-        provisioner.close()
+        with session_scope() as db:
+            log.info("retention: %s", purge_old(db, older_than_days=settings.retention_days))
+    except Exception:
+        log.exception("retention purge failed")
 
 
 # ---- lifecycle ----
@@ -253,6 +213,8 @@ def start_scheduler(settings: Settings | None = None) -> BackgroundScheduler:
             coalesce=True,
             next_run_time=datetime.now(timezone.utc),
         )
+        if _settings.retention_days:
+            sched.add_job(_purge_expired, "cron", hour=4, minute=17, id=_RETENTION_ID, coalesce=True)
         sched.start()
         _scheduler = sched
         reload_jobs()
@@ -268,6 +230,7 @@ def reload_jobs() -> None:
     No-op if not started."""
     if _scheduler is None:
         return
+    now = datetime.now(timezone.utc)
     with session_scope() as db:
         schedules = db.scalars(select(Schedule)).all()
         cat_schedules = db.scalars(select(CategorySchedule)).all()
@@ -275,11 +238,17 @@ def reload_jobs() -> None:
         for s in schedules:
             if s.enabled and croniter.is_valid(s.cron):
                 wanted[_job_id_for(s.id)] = (_run_schedule, s.id, s.cron)
+                s.next_run_at = croniter(s.cron, now).get_next(datetime)
+            else:
+                s.next_run_at = None
         for cs in cat_schedules:
             if cs.enabled and croniter.is_valid(cs.cron):
                 wanted[_job_id_for_category(cs.id)] = (_run_category_schedule, cs.id, cs.cron)
+                cs.next_run_at = croniter(cs.cron, now).get_next(datetime)
+            else:
+                cs.next_run_at = None
 
-    existing = {j.id for j in _scheduler.get_jobs() if j.id != _RECONCILE_ID}
+    existing = {j.id for j in _scheduler.get_jobs() if j.id not in (_RECONCILE_ID, _RETENTION_ID)}
 
     for job_id in existing - set(wanted):
         _scheduler.remove_job(job_id)

@@ -53,7 +53,7 @@ def test_products_list_preselects_category_filter(client):
 def test_product_tabs_render_and_mark_the_current_one(client):
     """Overview, Listings and Settings all render inside the product frame, each marking itself as the current tab."""
     _seed()
-    for path, label in [("", "Overview"), ("/listings", "Listings"), ("/settings", "Settings")]:
+    for path in ("", "/listings", "/settings"):
         r = client.get(f"/products/gpu-rtx-5090{path}")
         assert r.status_code == 200, path
         html = r.get_data(as_text=True)

@@ -51,13 +51,15 @@ def create_app(settings: Settings | None = None, *, start_scheduler: bool = Fals
     def _not_found(_: Any):
         return jsonify({"error": "not found"}), 404
 
-    @app.get("/healthz")
+    @app.get("/healthz", endpoint="healthz")
     def _healthz():
         return "ok", 200
 
     from orchestrator.api import register_api
+    from orchestrator.security import init_security
     from orchestrator.ui import register_ui
 
+    init_security(app, settings)
     register_api(app)
     register_ui(app)
 

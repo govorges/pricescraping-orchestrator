@@ -25,6 +25,7 @@ class NodeSpec:
     memory_mb: int | None = None
     gpu_class: str | None = None
     name: str | None = None
+    target: str | None = None  # which machine, for providers that manage several
 
 
 @dataclass
@@ -51,6 +52,9 @@ class NodeInfo:
 
 class Provisioner(ABC):
     provider: str = "base"
+    # The fewest replicas autoscaling may leave. 1 where a node *is* its containers: at zero
+    # nothing would be left to find it by, and it could never be scaled up again.
+    min_replicas: int = 1
 
     @abstractmethod
     def create_node(self, spec: NodeSpec) -> NodeInfo: ...
@@ -59,13 +63,14 @@ class Provisioner(ABC):
     def list_nodes(self) -> list[NodeInfo]: ...
 
     @abstractmethod
-    def get_node(self, node_id: str) -> NodeInfo: ...
-
-    @abstractmethod
     def scale(self, node_id: str, replicas: int) -> NodeInfo: ...
 
     @abstractmethod
     def delete_node(self, node_id: str) -> None: ...
+
+    def targets(self) -> list[str]:
+        """Machines a node can be placed on; empty when there is no choice to make."""
+        return []
 
     def close(self) -> None:  # noqa: B027 - optional cleanup hook, not abstract
         pass

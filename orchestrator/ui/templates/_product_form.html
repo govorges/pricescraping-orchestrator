@@ -85,6 +85,13 @@
       </div>
 
       <div class="field">
+        <label for="target-{{ q.id if edit else 'new' }}">Target price <span class="opt">— optional</span></label>
+        <input id="target-{{ q.id if edit else 'new' }}" name="target_price" type="number" min="0" step="0.01"
+               value="{{ '%g' | format(q.target_price) if edit and q.target_price else '' }}" placeholder="none">
+        <span class="help">Flags a buy-it-now listing when it is first seen at or below this price.</span>
+      </div>
+
+      <div class="field">
         <label>Category</label>
         <select name="category_id">
           <option value="">— none —</option>

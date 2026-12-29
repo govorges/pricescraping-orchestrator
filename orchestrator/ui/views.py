@@ -36,11 +36,14 @@ from orchestrator.models import (
     Vendor,
 )
 from orchestrator.prices import delete_tracked_listing, recompute_for_tracked
-from orchestrator.provisioning import NodeSpec, ProvisioningError, get_provisioner
-from orchestrator.queue import delete_message, purge_queue, read_deadletter, stream_stats
+from orchestrator.provisioning import NodeSpec, ProvisioningError
+from orchestrator.provisioning.sync import open_provisioner, save_node
+from orchestrator.queue import delete_deadletter, read_deadletter, stream_stats
+from orchestrator.runs import OPEN_STATUSES, cancel_run, purge_runs, rerun, retry_dead
 from orchestrator.schemas import QueryObject as QuerySchema
 from orchestrator.schemas import VendorConfig
-from orchestrator.timeutil import iso_utc
+from orchestrator.settings import mask_url_password
+from orchestrator.timeutil import as_utc, iso_utc
 
 bp = Blueprint(
     "ui",
@@ -69,7 +72,7 @@ def _queue_stats() -> dict:
     try:
         return stream_stats(settings=_settings())
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc), "depth": 0, "pending": 0, "consumers": 0, "deadletter": 0}
+        return {"error": str(exc), "depth": 0, "waiting": 0, "pending": 0, "consumers": 0, "deadletter": 0}
 
 
 def _vendor_map(db) -> dict[str, Vendor]:
@@ -99,7 +102,10 @@ def _jobs_query(db, args):
         ).all()
         stmt = stmt.where(Job.query_object_id.in_(matching or ["__none__"]))
     order = JOB_SORTS.get(args.get("sort", "created_desc"), JOB_SORTS["created_desc"])
-    limit = min(int(args.get("limit", 100)), 500)
+    try:
+        limit = max(1, min(int(args.get("limit", 100)), 500))
+    except ValueError:
+        limit = 100
     return db.scalars(stmt.order_by(order).limit(limit)).all()
 
 
@@ -140,7 +146,7 @@ def _nav_context():
            "deadletter": 0, "freshness": "—", "redis_ok": True, "anomalies": 0}
     try:
         q = _queue_stats()
-        nav["queue_depth"] = q.get("depth", 0)
+        nav["queue_depth"] = q["waiting"]
         nav["deadletter"] = q.get("deadletter", 0)
         nav["redis_ok"] = "error" not in q
     except Exception:  # noqa: BLE001
@@ -167,7 +173,8 @@ def _sparkline(db, qid: str, points: int = 14) -> list[float]:
     """Last N median-price observations for a query object, oldest-first."""
     rows = db.scalars(
         select(PriceObservation.price_median)
-        .where(PriceObservation.query_object_id == qid, PriceObservation.price_median.is_not(None))
+        .where(PriceObservation.query_object_id == qid, PriceObservation.price_median.is_not(None),
+               PriceObservation.excluded.is_(False))
         .order_by(PriceObservation.observed_at.desc())
         .limit(points)
     ).all()
@@ -194,7 +201,7 @@ def _vitals_context(db) -> dict:
     first_q = db.scalar(select(QueryObject.id).order_by(QueryObject.id).limit(1))
     return {
         "queue": queue,
-        "queue_depth": queue.get("depth", 0),
+        "queue_depth": queue["waiting"],
         "queue_pending": queue.get("pending", 0),
         "workers_up": sum(n.replicas_running or 0 for n in nodes),
         "workers_desired": sum(n.replicas_desired or 0 for n in nodes),
@@ -317,29 +324,12 @@ def partial_job_feed():
     )
 
 
-@bp.get("/partials/nodes")
-def partial_nodes():
-    nodes = get_db().scalars(select(Node).order_by(Node.id)).all()
-    return render_template("partials/nodes.html", nodes=nodes)
-
-
 @bp.get("/partials/node-cards")
 def partial_node_cards():
     db = get_db()
     nodes = db.scalars(select(Node).order_by(Node.id)).all()
     return render_template(
         "partials/node_cards.html", nodes=nodes, jobs_per_min=_jobs_per_min_by_node(db)
-    )
-
-
-@bp.get("/partials/jobs")
-def partial_jobs():
-    db = get_db()
-    return render_template(
-        "partials/job_table.html",
-        jobs=_jobs_query(db, request.args),
-        vmap=_vendor_map(db),
-        qmap=_query_map(db),
     )
 
 
@@ -350,9 +340,9 @@ def _lines(name: str) -> list[str]:
     return [x.strip() for x in (request.form.get(name) or "").splitlines() if x.strip()]
 
 
-def _num(name: str):
-    val = request.form.get(name)
-    return float(val) if val not in (None, "") else None
+def _num(name: str) -> float | None:
+    """A number from the form; blank or unusable input counts as not set."""
+    return request.form.get(name, type=float) if request.form.get(name) else None
 
 
 def _config_from_form() -> dict:
@@ -400,8 +390,15 @@ def _config_from_form() -> dict:
         config["preload"] = request.form["preload"].strip()
     if _lines("strip_phrases"):
         config["strip_phrases"] = _lines("strip_phrases")
-    if _lines("challenge_markers"):
-        config["challenge_markers"] = _lines("challenge_markers")
+    for key in ("challenge_markers", "no_results_markers"):
+        if _lines(key):
+            config[key] = _lines(key)
+    if param := (request.form.get("page_param") or "").strip():
+        config["url"]["pagination"] = {
+            "param": param,
+            "start": request.form.get("page_start", 1, type=int),
+            "step": request.form.get("page_step", 1, type=int),
+        }
     return config
 
 
@@ -468,6 +465,7 @@ def delete_vendor(identifier: str):
     if v:
         db.delete(v)
         db.commit()
+        _reload_scheduler()  # its schedules went with it
         flash(f"vendor '{identifier}' deleted", "ok")
     return redirect(url_for("ui.vendors"))
 
@@ -527,6 +525,7 @@ def delete_category(cid: str):
     if c:
         db.delete(c)
         db.commit()
+        _reload_scheduler()  # its schedules went with it
         flash(f"category '{cid}' deleted", "ok")
     return redirect(url_for("ui.categories"))
 
@@ -602,7 +601,7 @@ def _active_listing_counts(db) -> dict[str, int]:
     run_times = _all_run_times_by_key(db)
     counts: dict[str, int] = {}
     for qid, vid, last_seen in rows:
-        seen = _as_utc(last_seen)
+        seen = as_utc(last_seen)
         newer = [r for r in run_times.get((vid, qid), []) if seen is None or r > seen]
         if len(newer) < ENDED_AFTER_MISSED_RUNS:
             counts[qid] = counts.get(qid, 0) + 1
@@ -623,6 +622,7 @@ def _apply_query_form(q: QueryObject) -> None:
     q.maximum_value = _num("maximum_value")
     q.category_id = request.form.get("category_id") or None
     q.dynamic_band = request.form.get("dynamic_band") == "on"
+    q.target_price = _num("target_price") or None
 
 
 @bp.post("/queries")
@@ -708,12 +708,6 @@ TRACKED_LISTING_SORTS = {
 }
 
 
-def _as_utc(dt):
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
 def _run_times_by_vendor(db, qid: str) -> dict[str, list]:
     """Sorted (desc) ``observed_at`` of every *trustworthy* scrape run per vendor
     for a query object — used to tell whether a listing was in the most recent
@@ -729,7 +723,7 @@ def _run_times_by_vendor(db, qid: str) -> dict[str, list]:
     ).all()
     out: dict[str, list] = {}
     for vid, at in rows:
-        out.setdefault(vid, []).append(_as_utc(at))
+        out.setdefault(vid, []).append(as_utc(at))
     return out
 
 
@@ -738,7 +732,7 @@ def _annotate_activity(rows, runs_by_vendor: dict[str, list]) -> None:
     listing missing from its vendor's last ``ENDED_AFTER_MISSED_RUNS`` clean
     runs has probably sold or ended."""
     for t in rows:
-        seen = _as_utc(t.last_seen_at)
+        seen = as_utc(t.last_seen_at)
         newer = [r for r in runs_by_vendor.get(t.vendor_id, []) if seen is None or r > seen]
         t.runs_missed = len(newer)
         t.active = t.runs_missed < ENDED_AFTER_MISSED_RUNS
@@ -785,14 +779,6 @@ def delete_tracked(tracked_id: int):
 
 # ---- tracked listings (price-over-time by canonical URL) ----
 
-TRACKED_SORTS = {
-    "last_seen": TrackedListing.last_seen_at.desc(),
-    "first_seen": TrackedListing.first_seen_at.desc(),
-    "price_asc": TrackedListing.last_price.asc(),
-    "price_desc": TrackedListing.last_price.desc(),
-}
-
-
 def _all_run_times_by_key(db) -> dict[tuple[str, str], list]:
     """(vendor_id, query_object_id) -> descending list of *trustworthy* run
     ``observed_at`` — see :func:`_run_times_by_vendor` on why ``status ==
@@ -805,7 +791,7 @@ def _all_run_times_by_key(db) -> dict[tuple[str, str], list]:
     ).all()
     out: dict[tuple[str, str], list] = {}
     for vid, qid, at in rows:
-        out.setdefault((vid, qid), []).append(_as_utc(at))
+        out.setdefault((vid, qid), []).append(as_utc(at))
     return out
 
 
@@ -824,12 +810,12 @@ def tracked_listings():
         stmt = stmt.where(~TrackedListing.hidden)
     elif show == "hidden":
         stmt = stmt.where(TrackedListing.hidden)
-    order = TRACKED_SORTS.get(request.args.get("sort", "last_seen"), TRACKED_SORTS["last_seen"])
+    order = TRACKED_LISTING_SORTS.get(request.args.get("sort", "last_seen"), TRACKED_LISTING_SORTS["last_seen"])
     rows = list(db.scalars(stmt.order_by(order).limit(500)).all())
 
     runs = _all_run_times_by_key(db)
     for t in rows:
-        seen = _as_utc(t.last_seen_at)
+        seen = as_utc(t.last_seen_at)
         newer = [r for r in runs.get((t.vendor_id, t.query_object_id), [])
                  if seen is None or r > seen]
         t.runs_missed = len(newer)
@@ -968,6 +954,36 @@ def _reload_scheduler() -> None:
         reload_jobs()
     except Exception:  # noqa: BLE001
         pass
+
+
+def _update_schedule(row: Schedule | CategorySchedule | None):
+    """Change a schedule's cron expression, or pause / resume it."""
+    from croniter import croniter
+
+    if row is None:
+        flash("schedule not found", "error")
+        return redirect(url_for("ui.schedules"))
+    cron = (request.form.get("cron") or "").strip()
+    if cron and not croniter.is_valid(cron):
+        flash(f"invalid cron: {cron!r}", "error")
+        return redirect(url_for("ui.schedules"))
+    row.cron = cron or row.cron
+    if "enabled" in request.form:
+        row.enabled = request.form["enabled"] == "1"
+    get_db().commit()
+    _reload_scheduler()
+    flash("schedule updated" if row.enabled else "schedule paused", "ok")
+    return redirect(_local_next() or url_for("ui.schedules"))
+
+
+@bp.post("/schedules/<int:sid>/update")
+def update_schedule(sid: int):
+    return _update_schedule(get_db().get(Schedule, sid))
+
+
+@bp.post("/schedules/category/<int:sid>/update")
+def update_category_schedule(sid: int):
+    return _update_schedule(get_db().get(CategorySchedule, sid))
 
 
 # ---- category schedules ----
@@ -1121,7 +1137,7 @@ def _run_changes(db, job: Job, listings, obs: PriceObservation | None) -> dict:
     for the first time, listings whose price moved, and listings this run
     counts as gone -- missing for the ``ENDED_AFTER_MISSED_RUNS``-th clean run
     in a row, so each ended listing is reported once, by the run that ended it."""
-    tracked_ids = {l.tracked_listing_id for l in listings if l.tracked_listing_id}
+    tracked_ids = {x.tracked_listing_id for x in listings if x.tracked_listing_id}
     points = db.scalars(
         select(ListingPricePoint)
         .where(ListingPricePoint.tracked_listing_id.in_(tracked_ids))
@@ -1132,18 +1148,18 @@ def _run_changes(db, job: Job, listings, obs: PriceObservation | None) -> dict:
         by_tracked.setdefault(p.tracked_listing_id, []).append(p)
 
     new, moved = [], []
-    for l in listings:
-        history = by_tracked.get(l.tracked_listing_id, [])
+    for item in listings:
+        history = by_tracked.get(item.tracked_listing_id, [])
         idx = next((i for i, p in enumerate(history) if p.job_id == job.job_id), None)
         if idx is None:
             continue
         if idx == 0:
-            new.append({"listing": l, "price": l.price})
-        elif history[idx - 1].price != l.price:
+            new.append({"listing": item, "price": item.price})
+        elif history[idx - 1].price != item.price:
             before = history[idx - 1].price
-            moved.append({"listing": l, "before": before, "price": l.price,
-                          "delta": l.price - before,
-                          "pct": (l.price - before) / before * 100 if before else None})
+            moved.append({"listing": item, "before": before, "price": item.price,
+                          "delta": item.price - before,
+                          "pct": (item.price - before) / before * 100 if before else None})
     moved.sort(key=lambda m: abs(m["pct"] or 0), reverse=True)
 
     def seen_in(run: PriceObservation) -> set[int]:
@@ -1197,7 +1213,6 @@ def run_detail(job_id: str):
         "run_detail.html", job=job, listings=listings, dropped=dropped, obs=obs,
         drop_groups=sorted(drop_groups.items(), key=lambda kv: -kv[1]),
         changes=_run_changes(db, job, listings, obs),
-        schedule=db.get(Schedule, job.schedule_id) if job.schedule_id else None,
         product=db.get(QueryObject, job.query_object_id),
         anomalies=db.scalars(select(Anomaly).where(Anomaly.job_id == job_id).order_by(Anomaly.id)).all(),
         vmap=_vendor_map(db), qmap=_query_map(db),
@@ -1230,28 +1245,60 @@ def cancel_job(job_id: str):
     j = db.get(Job, job_id)
     if j is None:
         flash("run not found", "error")
-    elif j.status not in ("queued", "running"):
+    elif j.status not in OPEN_STATUSES:
         flash(f"run is already {j.status}, nothing to cancel", "error")
     else:
-        if j.msg_id:
-            delete_message(j.msg_id, settings=_settings())
-        j.status = "canceled"
+        cancel_run(db, j, settings=_settings())
         db.commit()
         flash(f"run {job_id[:8]} canceled and removed from the queue", "ok")
     return redirect(request.referrer or url_for("ui.runs"))
 
 
+@bp.post("/runs/<job_id>/rerun")
+def rerun_job(job_id: str):
+    db = get_db()
+    j = db.get(Job, job_id)
+    if j is None:
+        flash("run not found", "error")
+        return redirect(url_for("ui.runs"))
+    try:
+        fresh = rerun(db, j, scheduled_by="panel:rerun", settings=_settings())
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 - e.g. Redis is down
+        db.rollback()
+        flash(f"could not start the run: {exc}", "error")
+        return redirect(url_for("ui.run_detail", job_id=job_id))
+    flash("new run queued", "ok")
+    return redirect(url_for("ui.run_detail", job_id=fresh.job_id))
+
+
 @bp.post("/queue/purge")
 def purge_queue_view():
     db = get_db()
-    removed = purge_queue(settings=_settings())
-    n = 0
-    for j in db.scalars(select(Job).where(Job.status.in_(("queued", "running")))).all():
-        j.status = "canceled"
-        n += 1
+    removed, n = purge_runs(db, settings=_settings())
     db.commit()
     flash(f"purged {removed} queued message(s); marked {n} run(s) canceled", "ok")
     return redirect(request.referrer or url_for("ui.runs"))
+
+
+@bp.post("/deadletter/<entry_id>/retry")
+def retry_deadletter_view(entry_id: str):
+    db = get_db()
+    try:
+        fresh = retry_dead(db, entry_id, settings=_settings())
+        db.commit()
+        flash(f"queued as new run {fresh.job_id[:8]}", "ok")
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        flash(f"could not retry: {exc}", "error")
+    return redirect(url_for("ui.runs", status="dead"))
+
+
+@bp.post("/deadletter/clear")
+def clear_deadletter_view():
+    n = delete_deadletter(settings=_settings())
+    flash(f"cleared {n} dead-letter entr{'y' if n == 1 else 'ies'}; the runs stay in the history", "ok")
+    return redirect(url_for("ui.runs", status="dead"))
 
 
 # ---- nodes ----
@@ -1260,55 +1307,70 @@ def purge_queue_view():
 @bp.get("/nodes")
 def nodes():
     db = get_db()
-    rows = db.scalars(select(Node).order_by(Node.id)).all()
+    settings = _settings()
+    targets: list[str] = []
+    problem = ""
+    try:
+        with open_provisioner(settings) as provisioner:
+            targets = provisioner.targets()
+    except ProvisioningError as exc:
+        problem = str(exc)
+    env = settings.worker_base_env()
+    env["ORCHESTRATOR_TOKEN"] = "••••••"
+    env["REDIS_URL"] = mask_url_password(env["REDIS_URL"])
     return render_template(
         "nodes.html",
-        nodes=rows,
-        settings=_settings(),
-        worker_env=_settings().worker_base_env(),
+        nodes=db.scalars(select(Node).order_by(Node.id)).all(),
+        settings=settings,
+        worker_env=env,
         jobs_per_min=_jobs_per_min_by_node(db),
+        targets=targets,
+        problem=problem,
     )
 
 
 @bp.post("/nodes")
 def create_node():
     settings = _settings()
+    form = request.form
+    replicas = form.get("replicas", type=int)
     spec = NodeSpec(
-        image=request.form.get("image") or settings.worker_image,
-        replicas=int(request.form.get("replicas") or 1),
-        name=request.form.get("name") or None,
-        cpu=_int_or_none(request.form.get("cpu")),
-        memory_mb=_int_or_none(request.form.get("memory_mb")),
-        gpu_class=request.form.get("gpu_class") or None,
+        image=form.get("image") or settings.worker_image,
+        replicas=1 if replicas is None else replicas,
+        name=form.get("name") or None,
+        cpu=form.get("cpu", type=int),
+        memory_mb=form.get("memory_mb", type=int),
+        gpu_class=form.get("gpu_class") or None,
+        target=form.get("target") or None,
     )
     try:
-        provisioner = get_provisioner(settings)
-        info = provisioner.create_node(spec)
-        provisioner.close()
+        with open_provisioner(settings) as provisioner:
+            info = provisioner.create_node(spec)
     except ProvisioningError as exc:
         flash(str(exc), "error")
         return redirect(url_for("ui.nodes"))
-
-    _upsert_node_row(info)
+    db = get_db()
+    save_node(db, info)
+    db.commit()
     flash(f"node '{info.id}' created with {info.replicas_desired} replica(s)", "ok")
     return redirect(url_for("ui.nodes"))
 
 
 @bp.post("/nodes/<node_id>/scale")
 def scale_node(node_id: str):
-    try:
-        target = int(request.form.get("replicas"))
-    except (TypeError, ValueError):
+    target = request.form.get("replicas", type=int)
+    if target is None:
         flash("replicas must be a whole number", "error")
         return redirect(url_for("ui.nodes"))
     try:
-        provisioner = get_provisioner(_settings())
-        info = provisioner.scale(node_id, target)
-        provisioner.close()
-    except (ProvisioningError, ValueError) as exc:
+        with open_provisioner(_settings()) as provisioner:
+            info = provisioner.scale(node_id, target)
+    except ProvisioningError as exc:
         flash(str(exc), "error")
         return redirect(url_for("ui.nodes"))
-    _upsert_node_row(info)
+    db = get_db()
+    save_node(db, info)
+    db.commit()
     flash(
         f"node '{node_id}' scaled to {info.replicas_desired} replica(s) "
         f"({info.replicas_running} running)",
@@ -1319,42 +1381,21 @@ def scale_node(node_id: str):
 
 @bp.post("/nodes/<node_id>/delete")
 def delete_node(node_id: str):
+    db = get_db()
+    row = db.get(Node, node_id)
     try:
-        provisioner = get_provisioner(_settings())
-        provisioner.delete_node(node_id)
-        provisioner.close()
+        # a node whose containers are already gone only needs its row removed
+        if row is None or row.status != "gone":
+            with open_provisioner(_settings()) as provisioner:
+                provisioner.delete_node(node_id)
     except ProvisioningError as exc:
         flash(str(exc), "error")
         return redirect(url_for("ui.nodes"))
-    db = get_db()
-    row = db.get(Node, node_id)
     if row:
         db.delete(row)
         db.commit()
     flash(f"node '{node_id}' deleted and its worker containers stopped", "ok")
     return redirect(url_for("ui.nodes"))
-
-
-def _int_or_none(v):
-    try:
-        return int(v) if v not in (None, "") else None
-    except ValueError:
-        return None
-
-
-def _upsert_node_row(info) -> None:
-    db = get_db()
-    now = datetime.now(timezone.utc)
-    row = db.get(Node, info.id) or Node(id=info.id, created_at=now)
-    row.provider = info.provider
-    row.status = info.status
-    row.replicas_desired = info.replicas_desired
-    row.replicas_running = info.replicas_running
-    row.image = info.image or row.image
-    row.meta = info.meta
-    row.last_seen_at = now
-    db.add(row)
-    db.commit()
 
 
 # ---- database ----

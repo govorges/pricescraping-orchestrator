@@ -7,11 +7,8 @@ Container groups live under an organization + project:
 
     POST   /organizations/{org}/projects/{project}/container-groups
     GET    /organizations/{org}/projects/{project}/container-groups
-    GET    /organizations/{org}/projects/{project}/container-groups/{name}
     PATCH  /organizations/{org}/projects/{project}/container-groups/{name}
     DELETE /organizations/{org}/projects/{project}/container-groups/{name}
-    POST   /organizations/{org}/projects/{project}/container-groups/{name}/start
-    POST   /organizations/{org}/projects/{project}/container-groups/{name}/stop
 
 The request/response mapping is deliberately isolated in :meth:`_spec_to_body`
 and :meth:`_to_nodeinfo` so a schema change is a one-spot fix.
@@ -40,6 +37,7 @@ def _slug(value: str) -> str:
 
 class SaladProvider(Provisioner):
     provider = "salad"
+    min_replicas = 0  # a container group exists independently of its replicas
 
     def __init__(self, settings: Settings | None = None, *, client: httpx.Client | None = None):
         self._settings = settings or get_settings()
@@ -133,11 +131,8 @@ class SaladProvider(Provisioner):
 
     def list_nodes(self) -> list[NodeInfo]:
         body = self._request("GET", self._base)
-        items = body.get("items", body if isinstance(body, list) else [])
+        items = body if isinstance(body, list) else body.get("items", [])
         return [self._to_nodeinfo(x) for x in items]
-
-    def get_node(self, node_id: str) -> NodeInfo:
-        return self._to_nodeinfo(self._request("GET", f"{self._base}/{node_id}"))
 
     def scale(self, node_id: str, replicas: int) -> NodeInfo:
         body = self._request(
@@ -150,9 +145,3 @@ class SaladProvider(Provisioner):
 
     def delete_node(self, node_id: str) -> None:
         self._request("DELETE", f"{self._base}/{node_id}")
-
-    def start(self, node_id: str) -> None:
-        self._request("POST", f"{self._base}/{node_id}/start")
-
-    def stop(self, node_id: str) -> None:
-        self._request("POST", f"{self._base}/{node_id}/stop")

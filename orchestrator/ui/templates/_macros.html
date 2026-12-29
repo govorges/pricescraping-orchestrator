@@ -121,23 +121,8 @@
 </label>
 {%- endmacro %}
 
-{% macro node_rows(nodes) -%}
-{% for n in nodes %}
-<tr>
-  <td><span class="mono">{{ n.id }}</span></td>
-  <td><span class="badge {{ n.provider }}">{{ n.provider }}</span></td>
-  <td>{{ status_badge(n.status) }}</td>
-  <td class="num">{{ n.replicas_running }} / {{ n.replicas_desired }}</td>
-  <td class="mono muted">{{ n.image or '—' }}</td>
-  <td class="muted">{{ n.last_seen_at.strftime('%H:%M:%S') if n.last_seen_at else '—' }}</td>
-</tr>
-{% else %}
-<tr><td colspan="6" class="muted">no nodes</td></tr>
-{% endfor %}
-{%- endmacro %}
-
 {# ---- capacity view of a worker node ---- #}
-{% macro node_capacity_card(n, compact=False, jobs_per_min=None) -%}
+{% macro node_capacity_card(n, jobs_per_min=None) -%}
 {% set desired = n.replicas_desired or 0 %}
 {% set running = n.replicas_running or 0 %}
 {% set pct = (running / desired * 100) if desired else (100 if running else 0) %}
@@ -145,7 +130,7 @@
 <div class="node{{ ' scaling' if scaling }}">
   <div class="nhead">
     <span class="mono">{{ n.id }}</span>
-    <span class="badge {{ n.provider }}">{{ n.provider }}</span>
+    <span class="badge {{ n.provider }}">{{ n.meta.environment or n.provider }}</span>
     <span class="pill {{ 'pill--warn' if scaling else 'pill--ok' }}"><i class="dot"></i>{{ n.status }}</span>
   </div>
   <div class="metrics">
@@ -156,21 +141,20 @@
     <div class="cap-fill{{ ' warn' if scaling }}" style="width: {{ pct if pct <= 100 else 100 }}%"></div>
     <div class="cap-target" style="left: 100%"></div>
   </div>
-  {% if not compact %}
   <div class="nfoot">
     <span class="mono">{{ n.image or 'worker:latest' }}</span>
     <span class="right">
       <form class="nscale" method="post" action="{{ url_for('ui.scale_node', node_id=n.id) }}"
-            onsubmit="return confirm('Set node {{ n.id }} to ' + this.replicas.value + ' replicas (currently {{ desired }})?\n\n{{ 'SaladCloud bills per running replica.' if n.provider == 'salad' else 'Each replica is a local worker container.' }}')">
+            onsubmit="return confirm('Set node {{ n.id }} to ' + this.replicas.value + ' replicas (currently {{ desired }})?\n\n{{ 'SaladCloud bills per running replica.' if n.provider == 'salad' else 'Each replica is a worker container on that machine.' }}')">
         <span class="stepper">
           <button type="button" onclick="nodeStep(this,-1)" aria-label="Fewer replicas">&minus;</button>
-          <input type="number" name="replicas" min="0" value="{{ desired }}" aria-label="Target replicas">
+          <input type="number" name="replicas" min="{{ 0 if n.provider != 'portainer' else 1 }}" value="{{ desired }}" aria-label="Target replicas">
           <button type="button" onclick="nodeStep(this,1)" aria-label="More replicas">+</button>
         </span>
         <button type="submit" class="btn ghost sm">Scale</button>
       </form>
       <form class="inline" method="post" action="{{ url_for('ui.delete_node', node_id=n.id) }}"
-            onsubmit="return confirm('Permanently delete node {{ n.id }} and stop all {{ running }} running worker {{ 'container(s)' if n.provider == 'local' else 'replica(s)' }}?')">
+            onsubmit="return confirm('Permanently delete node {{ n.id }} and stop all {{ running }} running worker {{ 'replica(s)' if n.provider == 'salad' else 'container(s)' }}?')">
         <button type="submit" class="btn danger sm">Delete</button>
       </form>
     </span>
@@ -183,7 +167,6 @@
       <dt>meta</dt><dd><pre class="code">{{ n.meta | tojson(indent=2) }}</pre></dd>
     </dl>
   </details>
-  {% endif %}
   {% endif %}
 </div>
 {%- endmacro %}

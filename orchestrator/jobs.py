@@ -20,6 +20,7 @@ _OPTION_KEYS = (
     "nav_timeout_ms",
     "request_delay_ms",
     "max_listings",
+    "max_pages",
     "challenge_retries",
 )
 
