@@ -1,0 +1,28 @@
+{# The frame of a product's three pages: breadcrumb, name, price, tabs. Children fill `body`. #}
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/prices/_prices.html" as px %}
+{% set name = q.content or q.id %}
+{% block title %}{{ name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='prices.css') }}">{% endblock %}
+{% block crumbs %}{{ ui.crumbs(
+  [('Prices', url_for('prices.index'))]
+  + ([(q.category.name or q.category.id, url_for('prices.index', category=q.category_id))] if q.category else [])
+  + [(name, none)]) }}{% endblock %}
+{% block heading %}{{ name }}{% endblock %}
+{% block price %}{% if figures.current is not none %}<span class="tag big">{{ figures.current | money }}</span>{% endif %}{% endblock %}
+{% block lead %}
+{%- if figures.current is not none -%}
+Median across {{ px.n(figures.vendors_in_current, 'vendor') }}
+{%- if figures.change_7d is not none %} · {{ ui.delta(figures.change_7d) }} in 7 days{% endif %}
+{%- if figures.change_30d is not none %} · {{ ui.delta(figures.change_30d) }} in 30 days{% endif %}
+{%- else -%}
+No price yet. It gets one from its first run that keeps a listing.
+{%- endif %}
+{% endblock %}
+{% block actions %}{{ ui.post(url_for('prices.product_run', qid=q.id), 'Run now', 'btn pri', title='Scrape it now at every vendor that is switched on') }}{% endblock %}
+{% block tabs %}{{ ui.tabs([
+  ('Overview', url_for('prices.product', qid=q.id), none, tab == 'overview'),
+  ('Listings', url_for('prices.product_listings', qid=q.id), n_listings, tab == 'listings'),
+  ('Settings', url_for('prices.product_settings', qid=q.id), none, tab == 'settings'),
+], 'Pages of this product') }}{% endblock %}

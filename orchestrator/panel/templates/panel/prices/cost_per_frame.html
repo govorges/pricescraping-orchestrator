@@ -1,0 +1,117 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/prices/_prices.html" as px %}
+{% block title %}Cost per frame{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='prices.css') }}">{% endblock %}
+{% block heading %}Prices{% endblock %}
+{% block lead %}What each graphics card costs per frame it draws: its latest price at one vendor, divided by its benchmarked frame rate. Lower is better value.{% endblock %}
+{% block actions %}<a class="btn pri" href="{{ url_for('prices.new_product') }}">Add a product</a>{% endblock %}
+{% block tabs %}{{ px.section_tabs('frames', counts) }}{% endblock %}
+
+{% macro choices(label, name, options, current) %}
+<div class="row">
+  <span class="lbl" id="pick-{{ name }}">{{ label }}</span>
+  <nav class="pills" aria-labelledby="pick-{{ name }}">
+    {% for key, text in options %}<a class="pill" href="{{ link(**{name: key}) }}"{% if key == current %} aria-current="true"{% endif %}>{{ text }}</a>{% endfor %}
+  </nav>
+</div>
+{% endmacro %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    {% if bench.error %}
+    <div class="notice"><i class="dot {{ 'warn' if bench.fetched_at else 'crit' }}"></i>
+      <div class="body"><b>{% if bench.fetched_at %}The benchmarks could not be fetched again, so these are from {{ bench.fetched_at | ago }}{% else %}The benchmarks could not be fetched{% endif %}</b>
+        <div class="lbl">{{ bench.error }}</div></div>
+      {{ ui.post(url_for('prices.cost_per_frame_refresh'), 'Try again', 'btn sm') }}
+    </div>
+    {% endif %}
+
+    <section class="sec stack">
+      <div class="row" style="gap:10px 32px">
+        {% if choice.vendors %}{{ choices('Vendor', 'vendor', vendor_options, choice.vendor) }}{% endif %}
+        {{ choices('Price', 'price', (('median', 'Median listing'), ('low', 'Lowest listing')), choice.price) }}
+      </div>
+      <div class="row" style="gap:10px 32px">
+        {{ choices('Rendering', 'mode', modes.items(), choice.mode) }}
+        {{ choices('Resolution', 'res', resolutions.items(), choice.res) }}
+      </div>
+    </section>
+
+    {% if rows %}
+    <div class="figs">
+      <div class="fig"><b>{{ rows[0].gpu }}</b><span>best value, at ${{ '%.2f' % rows[0].cost_per_frame }} a frame</span></div>
+      <div class="fig"><b>${{ '%.2f' % middle }}</b><span>a frame, in the middle of the {{ rows | length }} compared</span></div>
+    </div>
+
+    <section class="sec">
+      <div class="sec-head"><h2>{{ modes[choice.mode] }}, {{ resolutions[choice.res] }}</h2>
+        <span class="lbl">{{ 'median listing price' if choice.price == 'median' else 'lowest listing price, auctions aside' }} at {{ vname(choice.vendor) }}, best value first</span></div>
+      <div class="scroll">
+      <table class="t wide">
+        <thead><tr>
+          <th scope="col">Graphics card</th><th scope="col" class="r">Price</th><th scope="col" class="r hide-sm">Frames a second</th>
+          <th scope="col" class="gap" style="width:30%">Cost per frame</th><th scope="col" class="r hide-sm">List price</th><th scope="col" class="r hide-sm">Per frame at list price</th>
+        </tr></thead>
+        <tbody>
+        {% for r in rows %}
+        <tr>
+          <th scope="row"><a href="{{ url_for('prices.product', qid=r.query_id) }}">{{ r.gpu }}</a>
+            <div class="lbl" style="font-weight:400">{{ brands.get(r.brand, 'Other maker') }}</div></th>
+          <td class="r"><span class="num">{{ r.price | money }}</span>
+            <div class="lbl" style="white-space:nowrap">{% if r.from_older_run %}<span class="warn" title="Its newest run here failed, was left out of the trend or had no price, so this is from the run before.">older run, </span>{% endif %}{{ r.observed_at | ago }}</div></td>
+          <td class="r hide-sm">{{ '%.1f' % r.fps }}</td>
+          <td class="gap"><div class="row" style="flex-wrap:nowrap"><b class="num" style="min-width:58px">${{ '%.2f' % r.cost_per_frame }}</b>
+            <div class="bar grow" role="presentation"><i style="width:{{ (r.cost_per_frame / dearest * 100) | round(1) if dearest else 0 }}%"></i></div></div></td>
+          <td class="r hide-sm">{{ r.msrp | money }}</td>
+          <td class="r hide-sm">{% if r.msrp_cost_per_frame is not none %}${{ '%.2f' % r.msrp_cost_per_frame }}{% else %}<span class="lbl">—</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </section>
+    {% elif not choice.vendor %}
+    {% call ui.empty('No vendor yet', 'This page compares the graphics cards one vendor sells. Set up a vendor first.') %}<a class="btn pri" href="{{ url_for('fleet.vendors') }}">Vendor setup</a>{% endcall %}
+    {% elif not bench.data.get(choice.mode) %}
+    {% call ui.empty('No benchmarks yet', 'Frame rates come from Tom\'s Hardware. Once they are fetched, each priced graphics card gets a row here.') %}{{ ui.post(url_for('prices.cost_per_frame_refresh'), 'Fetch the benchmarks', 'btn pri') }}{% endcall %}
+    {% else %}
+    {% call ui.empty('Nothing to compare at ' ~ vname(choice.vendor), 'A graphics card gets a row once this vendor has a price for it and Tom\'s Hardware has benchmarked it.') %}<a class="btn" href="{{ url_for('prices.index') }}">See the products</a>{% endcall %}
+    {% endif %}
+
+    {% if unpriced or unmatched %}
+    <section class="sec">
+      <details>
+        <summary>{{ px.n(unpriced | length + unmatched | length, 'product') }} not compared</summary>
+        {% if unpriced %}
+        <p class="lbl" style="margin:8px 0 4px">Benchmarked, but {{ vname(choice.vendor) }} has no price for them yet</p>
+        <p>{% for u in unpriced %}<a href="{{ url_for('prices.product', qid=u.query.id) }}">{{ u.query.content or u.query.id }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>
+        {% endif %}
+        {% if unmatched %}
+        <p class="lbl" style="margin:12px 0 4px">Priced, but not in the {{ modes[choice.mode] | lower }} benchmarks</p>
+        <p>{% for q in unmatched %}<a href="{{ url_for('prices.product', qid=q.id) }}">{{ q.content or q.id }}</a>{{ ', ' if not loop.last }}{% endfor %}</p>
+        {% endif %}
+      </details>
+    </section>
+    {% endif %}
+  </div>
+
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>Benchmarks</h2></div>
+      <p>{% if bench.fetched_at %}Fetched {{ bench.fetched_at | ago }} from <a href="{{ bench.source_url }}" target="_blank" rel="noopener noreferrer">Tom's Hardware ↗</a>{% else %}Not fetched yet.{% endif %}</p>
+      <p class="lbl" style="margin:6px 0 10px">Average frame rate across its test games at ultra settings. Fetched again by itself once a day.</p>
+      {{ ui.post(url_for('prices.cost_per_frame_refresh'), 'Fetch them again now', 'btn sm') }}
+    </section>
+    {% if choice.vendor %}
+    <section class="sec">
+      <div class="sec-head"><h2>Prices</h2></div>
+      <p class="lbl" style="margin-bottom:10px">Each price is from the card's newest run at {{ vname(choice.vendor) }} that has one. If listings were hidden or deleted since, the stored prices can be worked out again from the listings that remain.</p>
+      {{ ui.post(url_for('prices.cost_per_frame_recompute'), 'Work the prices out again', 'btn sm', fields={'vendor': choice.vendor}) }}
+    </section>
+    {% endif %}
+    {{ px.downloads('This table', url_for('prices.cost_per_frame_export', fmt='csv', **params), url_for('prices.cost_per_frame_export', fmt='json', **params)) }}
+  </aside>
+</div>
+{% endblock %}

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from orchestrator.listing_activity import with_activity
 from orchestrator.models import PriceObservation, TrackedListing
-from orchestrator.ui.listing_query import with_activity
 
 VENDOR = "usa_ebay"
 QID = "gpu-rtx-5090"

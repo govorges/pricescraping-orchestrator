@@ -1,0 +1,24 @@
+/* Prices section: the few things panel.css has no class for. Built only from its variables. */
+
+/* a product table's category heading row, and columns that give way on a phone */
+.t tr.grp th { padding: 10px 14px; background: var(--fill); border: 0; border-radius: 8px; }
+.t tr.grp h2 { font-size: 18px; }
+.t tbody + tbody tr.grp th { border-top: 14px solid var(--bg); }
+.t .gap { padding-left: 28px; }  /* a left-aligned column that follows a right-aligned one */
+@media (min-width: 701px) { .t.wide { min-width: 880px; } }
+@media (max-width: 700px) { .hide-sm { display: none !important; } }
+
+/* a listing: its picture beside its title */
+.listing { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.listing img { width: 40px; height: 40px; border-radius: 6px; object-fit: cover; flex: none; background: var(--fill); }
+.t tr.gone { color: var(--soft); }
+
+/* choices in a filter row */
+.filters select { min-height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--bg); font-size: 14px; max-width: 100%; }
+.pill span { color: var(--soft); } .pill[aria-current] span { color: inherit; }
+
+/* a long listing title as a page heading */
+h1.long { font-size: clamp(22px, 2.4vw, 28px); line-height: 1.2; }
+
+/* "2 d 5 h ago" needs a little more room than the shared 72px before it wraps */
+.line .when { width: 88px; white-space: nowrap; }

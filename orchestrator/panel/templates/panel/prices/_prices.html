@@ -1,0 +1,223 @@
+{# Parts shared by the Prices pages. Import with:  {% import "panel/prices/_prices.html" as px %} #}
+{% import "panel/_parts.html" as ui %}
+
+{# 1 product / 3 products #}
+{% macro n(value, one, many=None) -%}
+{{ '{:,}'.format(value) }} {{ one if value == 1 else (many or one ~ 's') }}
+{%- endmacro %}
+
+{# The tab row of the section's three top-level pages. current: products | listings | frames #}
+{% macro section_tabs(current, counts) -%}
+{{ ui.tabs([
+  ('Products', url_for('prices.index'), counts.products, current == 'products'),
+  ('Listings', url_for('prices.listings'), '{:,}'.format(counts.listings), current == 'listings'),
+  ('Cost per frame', url_for('prices.cost_per_frame'), none, current == 'frames'),
+], 'Views of prices') }}
+{%- endmacro %}
+
+{# What runs a product (or a category) on a schedule: rows from orchestrator.panel.upcoming.
+   schedules_url: where schedules are added and changed (Activity). #}
+{% macro runs_next(rows, schedules_url, nothing) -%}
+<section class="sec">
+  <div class="sec-head"><h2>Schedule</h2><a class="more" href="{{ schedules_url }}">{{ 'Change' if rows else 'Add a schedule' }}</a></div>
+  {% for s in rows %}
+  <div class="line">
+    <div class="grow"><b>{{ s.where }}</b>
+      <div class="lbl">{{ s.words }}{% if s.scope %} · {{ s.scope }} in {{ s.what }}{% endif %}</div></div>
+    {% if s.enabled %}<span class="num" title="{{ s.cron }} (UTC)">{{ (s.at | until).replace('in ', '') }}</span>
+    {% else %}<span class="lbl">switched off</span>{% endif %}
+    {{ ui.post(s.run_url, 'Run', 'btn sm', title='Run it now') }}
+  </div>
+  {% else %}
+  <p class="lbl">{{ nothing }}</p>
+  {% endfor %}
+</section>
+{%- endmacro %}
+
+{# Download links for one thing, as CSV and JSON. #}
+{% macro downloads(what, csv, json) -%}
+<section class="sec">
+  <div class="sec-head"><h2>Download</h2></div>
+  <p>{{ what }} as <a href="{{ csv }}">CSV</a> or <a href="{{ json }}">JSON</a></p>
+  {% if caller %}{{ caller() }}{% endif %}
+</section>
+{%- endmacro %}
+
+{# ---- listings ---- #}
+
+{% macro _opt(value, label, current) %}<option value="{{ value }}"{{ ' selected' if current == value }}>{{ label }}</option>{% endmacro %}
+
+{# The filter row above a listing table. endpoint + view_args: the page being filtered.
+   states: counts from listing_activity.find. products: (id, name) pairs, on the all-listings page only. #}
+{% macro listing_filters(endpoint, view_args, args, states, vendors, names, products=None, default_sort='last_seen') -%}
+{% set state = args.get('state') if args.get('state') in ('ended', 'all', 'hidden') else 'active' %}
+{% set kept = args.to_dict() %}
+<div class="row">
+  <nav class="pills" aria-label="Which listings">
+    {% for key, label, count in (('active', 'For sale', states.active), ('ended', 'Ended or sold', states.inactive), ('hidden', 'Hidden by you', states.hidden), ('all', 'For sale and ended', none)) %}
+    <a class="pill" href="{{ url_for(endpoint, **dict(view_args, **dict(kept, state=key, page=none))) }}"{% if key == state %} aria-current="true"{% endif %}>{{ label }}{% if count is not none %} <span>{{ '{:,}'.format(count) }}</span>{% endif %}</a>
+    {% endfor %}
+  </nav>
+</div>
+<form class="row filters" method="get" action="{{ url_for(endpoint, **view_args) }}">
+  <input type="hidden" name="state" value="{{ state }}">
+  <label class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg>
+    <input type="search" name="q" value="{{ args.get('q', '') }}" placeholder="Words in the title" aria-label="Words in the title"></label>
+  {% if products is not none %}
+  <select name="product" aria-label="Product">{{ _opt('', 'Every product', args.get('product', '')) }}
+    {% for id, name in products | dictsort(by='value') %}{{ _opt(id, name, args.get('product')) }}{% endfor %}</select>
+  {% endif %}
+  {% if vendors | length > 1 %}
+  <select name="vendor" aria-label="Vendor">{{ _opt('', 'Every vendor', args.get('vendor', '')) }}
+    {% for v in vendors %}{{ _opt(v, names.vendor.get(v, v), args.get('vendor')) }}{% endfor %}</select>
+  {% endif %}
+  <select name="type" aria-label="Kind of listing">
+    {{ _opt('', 'Buy now and auctions', args.get('type', '')) }}{{ _opt('buy_now', 'Buy now only', args.get('type')) }}{{ _opt('auction', 'Auctions only', args.get('type')) }}
+  </select>
+  {% set sort = args.get('sort') or default_sort %}
+  <select name="sort" aria-label="Order">
+    {{ _opt('price_asc', 'Cheapest first', sort) }}{{ _opt('price_desc', 'Dearest first', sort) }}{{ _opt('change_asc', 'Biggest price cut first', sort) }}
+    {{ _opt('last_seen', 'Seen most recently first', sort) }}{{ _opt('first_seen', 'Newest first', sort) }}
+  </select>
+  <button class="btn sm" type="submit">Show</button>
+  {% if args.get('q') or args.get('product') or args.get('vendor') or args.get('type') %}<a class="lbl" href="{{ url_for(endpoint, **dict(view_args, state=state)) }}">Clear the filters</a>{% endif %}
+</form>
+{%- endmacro %}
+
+{# A page of tracked listings. show_product: on the all-listings page, where rows span products. #}
+{% macro listing_table(page, names, show_product=False, clear_url='') -%}
+{% if page.rows %}
+<div class="scroll">
+<table class="t wide">
+  <thead><tr>
+    <th scope="col">Listing</th>{% if show_product %}<th scope="col" class="hide-sm">Product</th>{% endif %}<th scope="col" class="hide-sm">Vendor</th>
+    <th scope="col" class="r">Price</th><th scope="col" class="r hide-sm">Since first seen</th><th scope="col" class="hide-sm gap">Last seen</th><th scope="col" class="hide-sm"><span class="sr">Actions</span></th>
+  </tr></thead>
+  <tbody>
+  {% for t in page.rows %}
+  <tr{% if t.hidden or not t.active %} class="gone"{% endif %}>
+    <td><div class="listing">
+      {% if t.image %}<img src="{{ t.image }}" loading="lazy" alt="" width="40" height="40" referrerpolicy="no-referrer">{% endif %}
+      <div class="grow"><a href="{{ url_for('prices.listing', tracked_id=t.id) }}">{{ t.title or t.canonical_url }}</a>
+        {% set notes = (['auction'] if t.listing_type == 'auction' else []) + (['hidden by you'] if t.hidden else (['ended or sold'] if not t.active else [])) %}
+        {% if notes %}<div class="lbl">{{ notes | join(' · ') | capitalize }}</div>{% endif %}</div>
+    </div></td>
+    {% if show_product %}<td class="hide-sm">{% if t.query_object_id in names.product %}<a href="{{ url_for('prices.product', qid=t.query_object_id) }}">{{ names.product[t.query_object_id] }}</a>{% else %}<span class="lbl">a deleted product</span>{% endif %}</td>{% endif %}
+    <td class="hide-sm">{% if t.vendor_id in names.vendor %}<a href="{{ url_for('fleet.vendor', identifier=t.vendor_id) }}">{{ names.vendor[t.vendor_id] }}</a>{% else %}{{ t.vendor_id }}{% endif %}</td>
+    <td class="r num">{{ t.last_price | money }}</td>
+    <td class="r hide-sm"{% if t.price_change_pct %} title="First seen at {{ t.first_price | money }}"{% endif %}>{% if t.price_change_pct %}{{ ui.delta(t.price_change_pct) }}{% else %}<span class="lbl">—</span>{% endif %}</td>
+    <td class="hide-sm gap lbl" title="Seen {{ t.observations_count }} time{{ 's' if t.observations_count != 1 }}">{{ t.last_seen_at | ago }}</td>
+    <td class="r hide-sm"><div class="actions" style="justify-content:flex-end;flex-wrap:nowrap">
+      {% if t.link %}<a class="btn sm" href="{{ t.link }}" target="_blank" rel="noopener noreferrer">Open ↗</a>{% endif %}
+      {% if t.hidden %}{{ ui.post(url_for('prices.listing_unhide', tracked_id=t.id), 'Show again', 'btn sm', title='Count it towards prices again') }}
+      {% else %}{{ ui.post(url_for('prices.listing_hide', tracked_id=t.id), 'Hide', 'btn sm', title='Leave it out of lists and prices') }}{% endif %}
+    </div></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{{ ui.pager(page.number, page.pages, page.total, page.url, 'listing') }}
+{% else %}
+{% call ui.empty('No listings match', 'Listings appear here once a run has kept them.') %}{% if clear_url %}<a class="btn" href="{{ clear_url }}">Clear the filters</a>{% endif %}{% endcall %}
+{% endif %}
+{%- endmacro %}
+
+{# ---- forms ---- #}
+
+{# The fields of a product. v: orchestrator.panel.prices_forms.product_values. #}
+{% macro product_fields(v, categories, edit=False) -%}
+<label class="fld">Name
+  <input name="content" required value="{{ v.content }}" placeholder="RTX 5090"{{ ' autofocus' if not edit }}>
+  <span class="hint">Searched for at each vendor, and required in the title of every listing that is kept.</span>
+</label>
+<div class="pair">
+  <label class="fld">Category
+    <select name="category_id">
+      <option value="">No category</option>
+      {% for c in categories %}<option value="{{ c.id }}"{{ ' selected' if v.category_id == c.id }}>{{ c.name or c.id }}</option>{% endfor %}
+    </select>
+    <span class="hint">A category adds its own left-out phrases and price limits.</span>
+  </label>
+  {% if edit %}
+  <label class="fld">Short name
+    <input value="{{ v.id }}" disabled>
+    <span class="hint">Used in addresses and downloads. It can't be changed.</span>
+  </label>
+  {% else %}
+  <label class="fld">Short name
+    <input name="id" value="{{ v.id }}" pattern="[A-Za-z0-9_.:@+~\-]+" placeholder="made from the name">
+    <span class="hint">Used in addresses and downloads. Leave it empty to have one made from the name.</span>
+  </label>
+  {% endif %}
+</div>
+<div class="pair">
+  <label class="fld">Must also contain
+    <textarea name="include" placeholder="one phrase per line">{{ v.include }}</textarea>
+    <span class="hint">Every one of these has to be in the title.</span>
+  </label>
+  <label class="fld">Leave out
+    <textarea name="exclude" rows="{{ [v.exclude.count('\n') + 2, 16] | min }}" placeholder="one phrase per line">{{ v.exclude }}</textarea>
+    <span class="hint">A listing with any of these in its title is left out.</span>
+  </label>
+</div>
+<fieldset>
+  <legend>Price band</legend>
+  <div>
+    <label class="check"><input type="checkbox" name="dynamic_band"{{ ' checked' if v.dynamic_band }}> Follow each vendor's usual price</label>
+    <p class="lbl">Each vendor's band follows its own recent median: from {{ dynamic_band_rule.min_pct }}% of it up to {{ dynamic_band_rule.max_x }} times it. Until a vendor has {{ dynamic_band_rule.min_runs }} runs, the fixed band below is used.</p>
+  </div>
+  <div class="pair">
+    <label class="fld">Lowest price
+      <input name="minimum_value" type="number" min="0" step="any" inputmode="decimal" value="{{ v.minimum_value }}" placeholder="no minimum">
+    </label>
+    <label class="fld">Highest price
+      <input name="maximum_value" type="number" min="0" step="any" inputmode="decimal" value="{{ v.maximum_value }}" placeholder="no maximum">
+    </label>
+  </div>
+  <p class="lbl">Listings priced outside the band are left out.</p>
+</fieldset>
+<label class="fld">Target price
+  <input name="target_price" type="number" min="0" step="0.01" inputmode="decimal" value="{{ v.target_price }}" placeholder="none">
+  <span class="hint">A buy-now listing first seen at or below this price is flagged for you.</span>
+</label>
+{%- endmacro %}
+
+{# The fields of a category. v: orchestrator.panel.prices_forms.category_values. #}
+{% macro category_fields(v, edit=False) -%}
+<div class="pair">
+  <label class="fld">Name
+    <input name="name" required value="{{ v.name }}" placeholder="Graphics cards"{{ ' autofocus' if not edit }}>
+  </label>
+  {% if edit %}
+  <label class="fld">Short name
+    <input value="{{ v.id }}" disabled>
+    <span class="hint">Used in addresses and downloads. It can't be changed.</span>
+  </label>
+  {% else %}
+  <label class="fld">Short name
+    <input name="id" value="{{ v.id }}" pattern="[A-Za-z0-9_.:@+~\-]+" placeholder="made from the name">
+    <span class="hint">Starts the short name of each product added to it, as in gpu-rtx-5090. Leave it empty to have one made from the name.</span>
+  </label>
+  {% endif %}
+</div>
+<label class="fld">Leave out, in every product of the category
+  <textarea name="extra_exclude" rows="{{ [v.extra_exclude.count('\n') + 2, 16] | min }}" placeholder="one phrase per line">{{ v.extra_exclude }}</textarea>
+  <span class="hint">Added to each product's own list. A listing with any of these in its title is left out.</span>
+</label>
+<fieldset>
+  <legend>Price limits</legend>
+  <div class="pair">
+    <label class="fld">No product's lowest price goes below
+      <input name="minimum_value_floor" type="number" min="0" step="any" inputmode="decimal" value="{{ v.minimum_value_floor }}" placeholder="no limit">
+    </label>
+    <label class="fld">No product's highest price goes above
+      <input name="maximum_value_ceiling" type="number" min="0" step="any" inputmode="decimal" value="{{ v.maximum_value_ceiling }}" placeholder="no limit">
+    </label>
+  </div>
+  <p class="lbl">These only narrow a product's own price band, never widen it.</p>
+</fieldset>
+<label class="fld">Notes
+  <textarea name="notes">{{ v.notes }}</textarea>
+</label>
+{%- endmacro %}
