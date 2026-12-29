@@ -288,11 +288,12 @@ def act(db: Session, settings: Settings, key: str, action: str, *, phrase: str =
         vendor.enabled = False
         return f"{vendor.name or ref} is paused. Its schedules are skipped until you turn it back on"
     if kind == "dead" and action == "retry":
-        entries = queue.read_deadletter(1000, settings=settings)
+        # "dead" is every run the queue gave up on; "dead:<entry id>" is one of them
+        ids = [ref] if ref else [e["id"] for e in queue.read_deadletter(1000, settings=settings)]
         retried, problems = 0, []
-        for entry in entries:
+        for entry_id in ids:
             try:
-                runs.retry_dead(db, entry["id"], settings=settings)
+                runs.retry_dead(db, entry_id, settings=settings)
                 retried += 1
             except ValueError as exc:
                 problems.append(str(exc))
@@ -300,7 +301,8 @@ def act(db: Session, settings: Settings, key: str, action: str, *, phrase: str =
             raise ValueError(problems[0])
         return f"{fmt.count(retried, 'run')} queued again"
     if kind == "dead" and action == "discard":
-        return f"{fmt.count(queue.delete_deadletter(settings=settings), 'failed run')} discarded"
+        gone = queue.delete_deadletter([ref] if ref else None, settings=settings)
+        return f"{fmt.count(gone, 'failed run')} discarded"
     raise ValueError("that can't be done from here")
 
 
