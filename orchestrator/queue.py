@@ -17,10 +17,15 @@ from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.queue")
 
+CONSUMER_ONLINE_MS = 120_000
+
 
 def build_redis(settings: Settings | None = None) -> redis.Redis:
     settings = settings or get_settings()
-    return redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    # Bounded waits: every panel page asks for queue stats, and must not hang with Redis.
+    return redis.Redis.from_url(
+        settings.redis_url, decode_responses=True, socket_connect_timeout=3, socket_timeout=10
+    )
 
 
 def enqueue(payload: dict[str, Any], *, client: redis.Redis | None = None,
@@ -48,17 +53,53 @@ def delete_message(msg_id: str, *, client: redis.Redis | None = None,
         return 0
 
 
-def purge_queue(*, client: redis.Redis | None = None, settings: Settings | None = None) -> int:
-    """Remove every undelivered entry from the job stream. Returns the count removed."""
+def _pending(client: redis.Redis, settings: Settings) -> dict[str, str]:
+    """message id -> consumer, for messages a worker has claimed and not finished."""
+    try:
+        rows = client.xpending_range(
+            settings.job_stream, settings.consumer_group, min="-", max="+", count=10_000
+        )
+    except redis.ResponseError:  # no stream or no group yet
+        return {}
+    return {r["message_id"]: r["consumer"] for r in rows}
+
+
+def stream_jobs(*, client: redis.Redis | None = None, settings: Settings | None = None) -> dict[str, dict]:
+    """Every job on the queue: job id -> ``{msg_id, attempt, consumer}``. ``consumer`` is None
+    until a worker picks the job up."""
     settings = settings or get_settings()
     client = client or build_redis(settings)
-    try:
-        ids = [mid for mid, _ in client.xrange(settings.job_stream)]
-    except redis.ResponseError:
-        return 0
-    if not ids:
-        return 0
-    return int(client.xdel(settings.job_stream, *ids) or 0)
+    out: dict[str, dict] = {}
+    entries = client.xrange(settings.job_stream)
+    pending = _pending(client, settings)
+    for msg_id, fields in entries:
+        try:
+            payload = json.loads(fields.get("payload", ""))
+            job_id, attempt = payload["job_id"], int(payload.get("attempt", 1))
+        except (ValueError, KeyError, TypeError):
+            continue  # malformed; a worker will dead-letter it
+        out[job_id] = {"msg_id": msg_id, "attempt": attempt, "consumer": pending.get(msg_id)}
+    return out
+
+
+def purge_queue(*, client: redis.Redis | None = None, settings: Settings | None = None) -> int:
+    """Remove every entry no worker has claimed. Returns the count removed."""
+    settings = settings or get_settings()
+    client = client or build_redis(settings)
+    ids = [mid for mid, _ in client.xrange(settings.job_stream)]
+    pending = _pending(client, settings)
+    ids = [mid for mid in ids if mid not in pending]
+    return int(client.xdel(settings.job_stream, *ids) or 0) if ids else 0
+
+
+def delete_deadletter(ids: list[str] | None = None, *, client: redis.Redis | None = None,
+                      settings: Settings | None = None) -> int:
+    """Remove these dead-letter entries, or all of them. Returns the count removed."""
+    settings = settings or get_settings()
+    client = client or build_redis(settings)
+    if ids is None:
+        ids = [mid for mid, _ in client.xrange(settings.deadletter_stream)]
+    return int(client.xdel(settings.deadletter_stream, *ids) or 0) if ids else 0
 
 
 def stream_stats(*, client: redis.Redis | None = None, settings: Settings | None = None) -> dict:
@@ -71,8 +112,11 @@ def stream_stats(*, client: redis.Redis | None = None, settings: Settings | None
     except redis.ResponseError:
         depth = 0
 
+    # Workers announce themselves with an expiring key. The group's own list is only a
+    # supplement: it keeps crashed workers for good and, before Redis 7.2, leaves out idle ones.
+    prefix = f"{settings.job_stream}.online:"
+    online = {key.removeprefix(prefix) for key in client.scan_iter(match=f"{prefix}*", count=500)}
     groups: list[dict] = []
-    consumers = 0
     pending = 0
     try:
         for g in client.xinfo_groups(settings.job_stream):
@@ -84,9 +128,12 @@ def stream_stats(*, client: redis.Redis | None = None, settings: Settings | None
                     "lag": g.get("lag"),
                 }
             )
-            consumers += int(g.get("consumers", 0) or 0)
-            pending += int(g.get("pending", 0) or 0)
-    except redis.ResponseError:
+        online |= {
+            c["name"] for c in client.xinfo_consumers(settings.job_stream, settings.consumer_group)
+            if c["idle"] < CONSUMER_ONLINE_MS
+        }
+        pending = int(client.xpending(settings.job_stream, settings.consumer_group)["pending"] or 0)
+    except redis.ResponseError:  # no stream or no group yet
         pass
 
     try:
@@ -96,9 +143,10 @@ def stream_stats(*, client: redis.Redis | None = None, settings: Settings | None
 
     return {
         "stream": settings.job_stream,
-        "depth": depth,
+        "depth": depth,  # everything on the stream, including what workers are busy with
+        "waiting": max(depth - pending, 0),
         "pending": pending,
-        "consumers": consumers,
+        "consumers": len(online),
         "groups": groups,
         "deadletter": deadletter,
     }

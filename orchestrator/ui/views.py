@@ -5,12 +5,15 @@ the same helpers the JSON API uses, then redirect back.
 from __future__ import annotations
 
 import json
+import re
+import zlib
 from datetime import datetime, timedelta, timezone
 
 from flask import (
     Blueprint,
     current_app,
     flash,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -36,11 +39,16 @@ from orchestrator.models import (
     Vendor,
 )
 from orchestrator.prices import delete_tracked_listing, recompute_for_tracked
-from orchestrator.provisioning import NodeSpec, ProvisioningError, get_provisioner
-from orchestrator.queue import delete_message, purge_queue, read_deadletter, stream_stats
+from orchestrator.provisioning import NodeSpec, ProvisioningError
+from orchestrator.provisioning.sync import open_provisioner, save_node
+from orchestrator.queue import delete_deadletter, read_deadletter, stream_stats
+from orchestrator.runs import OPEN_STATUSES, cancel_run, purge_runs, rerun, retry_dead
 from orchestrator.schemas import QueryObject as QuerySchema
 from orchestrator.schemas import VendorConfig
+from orchestrator.settings import mask_url_password
 from orchestrator.timeutil import iso_utc
+from orchestrator.ui import listing_query
+from orchestrator.ui.listing_query import ENDED_AFTER_MISSED_RUNS
 
 bp = Blueprint(
     "ui",
@@ -69,7 +77,7 @@ def _queue_stats() -> dict:
     try:
         return stream_stats(settings=_settings())
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc), "depth": 0, "pending": 0, "consumers": 0, "deadletter": 0}
+        return {"error": str(exc), "depth": 0, "waiting": 0, "pending": 0, "consumers": 0, "deadletter": 0}
 
 
 def _vendor_map(db) -> dict[str, Vendor]:
@@ -99,7 +107,10 @@ def _jobs_query(db, args):
         ).all()
         stmt = stmt.where(Job.query_object_id.in_(matching or ["__none__"]))
     order = JOB_SORTS.get(args.get("sort", "created_desc"), JOB_SORTS["created_desc"])
-    limit = min(int(args.get("limit", 100)), 500)
+    try:
+        limit = max(1, min(int(args.get("limit", 100)), 500))
+    except ValueError:
+        limit = 100
     return db.scalars(stmt.order_by(order).limit(limit)).all()
 
 
@@ -127,6 +138,77 @@ def _reltime(dt) -> str:
     return f"in {out}" if future else f"{out} ago"
 
 
+@bp.app_template_filter("money")
+def _money_filter(value) -> str:
+    """$1,234 -- cents only where they matter, below $100."""
+    if not isinstance(value, int | float):  # None, or a detail an old record lacks
+        return "—"
+    cents = abs(value) < 100 and round(value, 2) != round(value)
+    return f"{'−' if value < 0 else ''}${abs(value):,.{2 if cents else 0}f}"
+
+
+@bp.app_template_filter("duration")
+def _duration_filter(ms) -> str:
+    if ms is None:
+        return "—"
+    s = ms / 1000
+    return f"{s:.1f}s" if s < 60 else f"{int(s // 60)}m {int(s % 60)}s"
+
+
+@bp.app_template_filter("cron_next")
+def _cron_next(expr: str) -> datetime | None:
+    """When a schedule fires next, whether or not a scheduler has stamped it yet."""
+    from croniter import croniter
+
+    return croniter(expr, datetime.now(timezone.utc)).get_next(datetime) if croniter.is_valid(expr) else None
+
+
+@bp.app_template_filter("cron_words")
+def _cron_words(expr: str) -> str:
+    """Common cron shapes in words; anything else is returned as written. Times are UTC."""
+    days = {"0": "Sunday", "7": "Sunday", "1": "Monday", "2": "Tuesday", "3": "Wednesday", "4": "Thursday",
+            "5": "Friday", "6": "Saturday", "1-5": "weekdays"}
+    parts = (expr or "").split()
+    if len(parts) != 5 or parts[2:4] != ["*", "*"]:
+        return expr
+    minute, hour, dow = parts[0], parts[1], parts[4]
+    every = re.fullmatch(r"\*/(\d+)", minute)
+    if every and hour == dow == "*":
+        return f"Every {every[1]} minutes"
+    if not minute.isdigit():
+        return expr
+    if dow == "*":
+        if hour == "*":
+            return f"Hourly at :{int(minute):02d}"
+        if step := re.fullmatch(r"\*/(\d+)", hour):
+            return f"Every {step[1]} hours at :{int(minute):02d}"
+        if hour.isdigit():
+            return f"Daily at {int(hour):02d}:{int(minute):02d}"
+    elif hour.isdigit() and dow in days:
+        when = days[dow] if dow == "1-5" else f"{days[dow]}s"
+        return f"{when.capitalize()} at {int(hour):02d}:{int(minute):02d}"
+    return expr
+
+
+@bp.app_template_filter("drop_reason")
+def _drop_reason_filter(reason) -> str:
+    """The worker's drop reason in words."""
+    r = reason or ""
+    phrases = ", ".join(f"“{p}”" for p in re.findall(r"'([^']*)'", r) or re.findall(r'"([^"]*)"', r))
+    if r.startswith("excluded_phrases_found"):
+        return f"Contains {phrases}" if phrases else "Contains an excluded phrase"
+    if r.startswith("phrases_not_found"):
+        return f"Title lacks {phrases}" if phrases else "Title lacks the search phrase"
+    if r.startswith("condition_for_parts"):
+        return f"Sold for parts: {phrases}"
+    if r.startswith("missing required field"):
+        return f"No {r.split(':', 1)[-1].strip()} on the page"
+    if m := re.match(r"Price ([\d.]+) (not greater|greater) than \w+ ([\d.]+)", r):
+        side = "at or below your minimum" if m[2] == "not greater" else "above your maximum"
+        return f"{_money_filter(float(m[1]))} is {side} of {_money_filter(float(m[3]))}"
+    return r
+
+
 @bp.app_template_filter("reltime")
 def _reltime_filter(dt):
     return _reltime(dt)
@@ -140,7 +222,8 @@ def _nav_context():
            "deadletter": 0, "freshness": "—", "redis_ok": True, "anomalies": 0}
     try:
         q = _queue_stats()
-        nav["queue_depth"] = q.get("depth", 0)
+        nav["queue_depth"] = q["waiting"]
+        nav["workers_up"] = q["consumers"]
         nav["deadletter"] = q.get("deadletter", 0)
         nav["redis_ok"] = "error" not in q
     except Exception:  # noqa: BLE001
@@ -148,7 +231,6 @@ def _nav_context():
     try:
         db = get_db()
         for n in db.scalars(select(Node)).all():
-            nav["workers_up"] += n.replicas_running or 0
             nav["workers_desired"] += n.replicas_desired or 0
         last = db.scalar(select(func.max(Job.result_at)))
         nav["freshness"] = _reltime(last) if last else "—"
@@ -157,21 +239,23 @@ def _nav_context():
         ) or 0
     except Exception:  # noqa: BLE001
         pass
-    return {"nav": nav, "provider": _settings().provider}
+    return {"nav": nav}
+
+
+@bp.get("/palette.json")
+def palette():
+    """What the quick-search box can jump to, besides the pages it already knows."""
+    db = get_db()
+    return jsonify([
+        *({"label": q.content or q.id, "hint": q.category.name or q.category.id if q.category else "Product",
+           "url": url_for("products.overview", qid=q.id)}
+          for q in db.scalars(select(QueryObject).order_by(QueryObject.content))),
+        *({"label": v.name or v.identifier, "hint": "Vendor runs", "url": url_for("ui.runs", vendor_id=v.identifier)}
+          for v in db.scalars(select(Vendor).order_by(Vendor.name))),
+    ])
 
 
 # ---- dashboard ----
-
-
-def _sparkline(db, qid: str, points: int = 14) -> list[float]:
-    """Last N median-price observations for a query object, oldest-first."""
-    rows = db.scalars(
-        select(PriceObservation.price_median)
-        .where(PriceObservation.query_object_id == qid, PriceObservation.price_median.is_not(None))
-        .order_by(PriceObservation.observed_at.desc())
-        .limit(points)
-    ).all()
-    return [round(r, 2) for r in reversed(rows)]
 
 
 def _vitals_context(db) -> dict:
@@ -191,74 +275,128 @@ def _vitals_context(db) -> dict:
         )
     ]
     obs_total = db.scalar(select(func.count()).select_from(PriceObservation)) or 0
-    first_q = db.scalar(select(QueryObject.id).order_by(QueryObject.id).limit(1))
+    severities = dict(db.execute(
+        select(Anomaly.severity, func.count()).where(Anomaly.status == "open").group_by(Anomaly.severity)
+    ).all())
     return {
         "queue": queue,
-        "queue_depth": queue.get("depth", 0),
+        "queue_depth": queue["waiting"],
         "queue_pending": queue.get("pending", 0),
-        "workers_up": sum(n.replicas_running or 0 for n in nodes),
+        "workers_up": queue["consumers"],
         "workers_desired": sum(n.replicas_desired or 0 for n in nodes),
         "jobs_24h": jobs_24h,
         "jobs_split": jobs_split,
         "obs_total": obs_total,
-        "obs_spark": _sparkline(db, first_q) if first_q else [],
+        "anomalies": sum(severities.values()),
+        "anomalies_high": severities.get("high", 0),
         "freshness": db.scalar(select(func.max(Job.result_at))),
-        "consumers": queue.get("consumers", 0),
         "deadletter": queue.get("deadletter", 0),
         "redis_error": queue.get("error"),
     }
 
 
-def _attention(db, queue: dict, nodes) -> list[dict]:
-    """Things an operator should look at now — semantic, most-severe first."""
+def _attention(db, vitals: dict, nodes) -> list[dict]:
+    """Things an operator should look at now — most severe first. ``href`` is an endpoint."""
     items: list[dict] = []
-    if "error" in queue:
-        items.append({"level": "crit", "text": f"Redis unreachable — {queue.get('error', 'no connection')}"})
-    if queue.get("deadletter"):
-        items.append({"level": "crit",
-                      "text": f"{queue['deadletter']} run(s) in the dead-letter stream",
-                      "href": "runs", "args": {"status": "dead"}})
+    if vitals["redis_error"]:
+        items.append({"level": "crit", "text": f"Redis is unreachable, so nothing can run: {vitals['redis_error']}"})
+    elif vitals["queue_depth"] and not vitals["workers_up"]:
+        items.append({"level": "crit", "text": f"{vitals['queue_depth']} run(s) are waiting and no worker is online",
+                      "href": "ui.nodes"})
+    if n := vitals["deadletter"]:
+        items.append({"level": "crit", "text": f"{n} run{'s' if n != 1 else ''} failed for good and can be retried",
+                      "href": "ui.runs", "args": {"status": "dead"}})
+    for a in db.scalars(
+        select(Anomaly).where(Anomaly.status == "open", Anomaly.kind == "target")
+        .order_by(Anomaly.detected_at.desc()).limit(3)
+    ):
+        q = db.get(QueryObject, a.query_object_id)
+        items.append({"level": "info", "text": f"{q.content or q.id if q else a.query_object_id}: {a.title[0].lower()}{a.title[1:]}",
+                      "href": "anomalies.inbox", "args": {"id": a.id}})
     for n in nodes:
         if (n.replicas_running or 0) < (n.replicas_desired or 0):
             items.append({"level": "warn",
-                          "text": f"{n.id} — {n.replicas_running}/{n.replicas_desired} replicas up",
-                          "href": "nodes"})
-    for q in db.scalars(select(QueryObject)).all():
-        latest = db.scalars(
-            select(PriceObservation)
-            .where(PriceObservation.query_object_id == q.id)
-            .order_by(PriceObservation.observed_at.desc())
-            .limit(2)
-        ).all()
-        if latest and all((o.listings_kept or 0) == 0 for o in latest):
-            items.append({"level": "warn",
-                          "text": f"{q.content or q.id} — last {len(latest)} run(s) returned 0 kept listings",
-                          "href": "vendors"})
+                          "text": f"{n.id} has {n.replicas_running} of {n.replicas_desired} workers up",
+                          "href": "ui.nodes"})
+    empty: dict[tuple, list] = {}
+    for qid, (obs, runs) in _products_without_listings(db).items():
+        job = db.get(Job, obs.job_id)
+        empty.setdefault((obs.vendor_id, job.error_type if job else None), []).append((qid, obs, runs))
+    vendors = _vendor_map(db)
+    for (vendor_id, error), hits in empty.items():
+        why = {"ChallengePage": "blocked the scrape", "NoListings": "may have changed its page"}.get(error, "returned nothing that matches")
+        vendor = vendors[vendor_id].name if vendor_id in vendors else vendor_id
+        names = [(q.content or q.id) if (q := db.get(QueryObject, qid)) else qid for qid, _, _ in hits]
+        listed = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        items.append({"level": "warn", "text": f"{vendor} {why}: no listings for {listed}",
+                      "href": "ui.run_detail", "args": {"job_id": hits[0][1].job_id}})
     return items
+
+
+def _products_without_listings(db) -> dict[str, tuple[PriceObservation, int]]:
+    """Products whose latest two runs (or only run) kept nothing: ``{id: (latest run, runs)}``."""
+    rank = func.row_number().over(
+        partition_by=PriceObservation.query_object_id, order_by=PriceObservation.observed_at.desc()
+    ).label("n")
+    recent = select(PriceObservation.id, rank).subquery()
+    by_product: dict[str, list[PriceObservation]] = {}
+    for o in db.scalars(
+        select(PriceObservation).join(recent, recent.c.id == PriceObservation.id)
+        .where(recent.c.n <= 2).order_by(PriceObservation.observed_at.desc())
+    ):
+        by_product.setdefault(o.query_object_id, []).append(o)
+    return {qid: (obs[0], len(obs)) for qid, obs in by_product.items()
+            if all((o.listings_kept or 0) == 0 for o in obs)}
+
+
+def _upcoming(db, limit: int = 6) -> list[dict]:
+    """The next schedules to fire, product and category ones together."""
+    rows: list[dict] = [
+        {"what": s.query_object.content or s.query_object_id, "where": s.vendor.name or s.vendor_id,
+         "run_url": url_for("ui.run_schedule", sid=s.id), "cron": s.cron}
+        for s in db.scalars(select(Schedule).where(Schedule.enabled)) if s.vendor.enabled
+    ] + [
+        {"what": f"All {s.category.name or s.category_id}", "where": s.vendor.name if s.vendor else "every vendor",
+         "run_url": url_for("ui.run_category_schedule", sid=s.id), "cron": s.cron}
+        for s in db.scalars(select(CategorySchedule).where(CategorySchedule.enabled))
+    ]
+    for r in rows:
+        r["at"] = _cron_next(r["cron"])
+    return sorted(rows, key=lambda r: r["at"] or datetime.max.replace(tzinfo=timezone.utc))[:limit]
 
 
 @bp.get("/")
 def dashboard():
+    from orchestrator.ui.insights import _leaderboard
+
     db = get_db()
     vitals = _vitals_context(db)
     nodes = db.scalars(select(Node).order_by(Node.id)).all()
     queries = db.scalars(select(QueryObject).order_by(QueryObject.id)).all()
-    categories = db.scalars(select(Category).order_by(Category.id)).all()
-    upcoming = db.scalars(
-        select(Schedule).where(Schedule.enabled).order_by(Schedule.next_run_at.asc().nullslast()).limit(5)
-    ).all()
+    board = _leaderboard(db)
+    moved = sorted((r for r in board if r["change_pct"]), key=lambda r: r["change_pct"])
+    drops = [r for r in moved if r["change_pct"] < 0][:5]
+    rises = [r for r in reversed(moved) if r["change_pct"] > 0][:5]
+    # open the chart on something worth seeing: the biggest move, else whatever has most history
+    lead = max([*drops[:1], *rises[:1]], key=lambda r: abs(r["change_pct"]), default=None) \
+        or max(board, key=lambda r: r["observations"], default=None)
+    vmap = _vendor_map(db)
     return render_template(
         "dashboard.html",
         vitals=vitals,
         nodes=nodes,
+        drops=drops,
+        rises=rises,
+        chart_default=lead["id"] if lead else None,
         jobs=_jobs_query(db, {"limit": 8}),
-        upcoming=upcoming,
-        attention=_attention(db, vitals["queue"], nodes),
-        queries=queries,
-        categories=categories,
-        vmap=_vendor_map(db),
-        qmap=_query_map(db),
-        qo_names={q.id: (q.content or q.id) for q in queries},
+        upcoming=_upcoming(db),
+        enabled_schedules=sum(
+            db.scalar(select(func.count()).select_from(m).where(m.enabled)) for m in (Schedule, CategorySchedule)
+        ),
+        attention=_attention(db, vitals, nodes),
+        vmap=vmap,
+        vnames={k: v.name or k for k, v in vmap.items()},
+        qmap={q.id: q for q in queries},
         qo_options=sorted(
             (
                 {
@@ -270,7 +408,6 @@ def dashboard():
             ),
             key=lambda o: (o["category"] == "Uncategorised", o["category"].lower(), o["name"].lower()),
         ),
-        jobs_per_min=_jobs_per_min_by_node(db),
     )
 
 
@@ -317,29 +454,12 @@ def partial_job_feed():
     )
 
 
-@bp.get("/partials/nodes")
-def partial_nodes():
-    nodes = get_db().scalars(select(Node).order_by(Node.id)).all()
-    return render_template("partials/nodes.html", nodes=nodes)
-
-
 @bp.get("/partials/node-cards")
 def partial_node_cards():
     db = get_db()
     nodes = db.scalars(select(Node).order_by(Node.id)).all()
     return render_template(
         "partials/node_cards.html", nodes=nodes, jobs_per_min=_jobs_per_min_by_node(db)
-    )
-
-
-@bp.get("/partials/jobs")
-def partial_jobs():
-    db = get_db()
-    return render_template(
-        "partials/job_table.html",
-        jobs=_jobs_query(db, request.args),
-        vmap=_vendor_map(db),
-        qmap=_query_map(db),
     )
 
 
@@ -350,9 +470,9 @@ def _lines(name: str) -> list[str]:
     return [x.strip() for x in (request.form.get(name) or "").splitlines() if x.strip()]
 
 
-def _num(name: str):
-    val = request.form.get(name)
-    return float(val) if val not in (None, "") else None
+def _num(name: str) -> float | None:
+    """A number from the form; blank or unusable input counts as not set."""
+    return request.form.get(name, type=float) if request.form.get(name) else None
 
 
 def _config_from_form() -> dict:
@@ -400,15 +520,60 @@ def _config_from_form() -> dict:
         config["preload"] = request.form["preload"].strip()
     if _lines("strip_phrases"):
         config["strip_phrases"] = _lines("strip_phrases")
-    if _lines("challenge_markers"):
-        config["challenge_markers"] = _lines("challenge_markers")
+    for key in ("challenge_markers", "no_results_markers"):
+        if _lines(key):
+            config[key] = _lines(key)
+    if param := (request.form.get("page_param") or "").strip():
+        config["url"]["pagination"] = {
+            "param": param,
+            "start": request.form.get("page_start", 1, type=int),
+            "step": request.form.get("page_step", 1, type=int),
+        }
     return config
+
+
+def _vendor_health(db) -> dict[str, dict]:
+    """Per vendor, the last 7 days: runs, how many gave usable data, the latest that did, and
+    the commonest error among the rest."""
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    out: dict[str, dict] = {}
+    for vendor_id, status, error, n, last in db.execute(
+        select(Job.vendor_id, Job.status, Job.error_type, func.count(), func.max(Job.result_at))
+        .where(Job.created_at >= since, Job.status.in_(("ok", "partial", "error", "dead")))
+        .group_by(Job.vendor_id, Job.status, Job.error_type)
+    ):
+        h = out.setdefault(vendor_id, {"runs": 0, "good": 0, "last_good": None, "error": None, "error_n": 0})
+        h["runs"] += n
+        if status in ("ok", "partial"):
+            h["good"] += n
+            h["last_good"] = max(filter(None, (h["last_good"], last)), default=None)
+        elif n > h["error_n"]:
+            h["error"], h["error_n"] = error, n
+    return out
 
 
 @bp.get("/vendors")
 def vendors():
-    rows = get_db().scalars(select(Vendor).order_by(Vendor.identifier)).all()
-    return render_template("vendors.html", vendors=rows, selector_types=SELECTOR_TYPES)
+    db = get_db()
+    return render_template(
+        "vendors.html",
+        vendors=db.scalars(select(Vendor).order_by(Vendor.identifier)).all(),
+        health=_vendor_health(db),
+        selector_types=SELECTOR_TYPES,
+    )
+
+
+@bp.post("/vendors/<identifier>/toggle")
+def toggle_vendor(identifier: str):
+    db = get_db()
+    v = db.get(Vendor, identifier)
+    if v is None:
+        flash("vendor not found", "error")
+    else:
+        v.enabled = not v.enabled
+        db.commit()
+        flash(f"{v.name or identifier} is {'on' if v.enabled else 'off: its schedules are skipped until you turn it back on'}", "ok")
+    return redirect(url_for("ui.vendors"))
 
 
 @bp.post("/vendors")
@@ -468,6 +633,7 @@ def delete_vendor(identifier: str):
     if v:
         db.delete(v)
         db.commit()
+        _reload_scheduler()  # its schedules went with it
         flash(f"vendor '{identifier}' deleted", "ok")
     return redirect(url_for("ui.vendors"))
 
@@ -527,6 +693,7 @@ def delete_category(cid: str):
     if c:
         db.delete(c)
         db.commit()
+        _reload_scheduler()  # its schedules went with it
         flash(f"category '{cid}' deleted", "ok")
     return redirect(url_for("ui.categories"))
 
@@ -591,24 +758,6 @@ def _query_price_stats(db, qid: str) -> dict | None:
     }
 
 
-def _active_listing_counts(db) -> dict[str, int]:
-    """Number of currently-active (not ended/sold), non-hidden tracked listings
-    per query object -- one bulk pass over every (vendor, query) run history
-    instead of the per-row query :func:`_run_times_by_vendor` would need."""
-    rows = db.execute(
-        select(TrackedListing.query_object_id, TrackedListing.vendor_id, TrackedListing.last_seen_at)
-        .where(~TrackedListing.hidden)
-    ).all()
-    run_times = _all_run_times_by_key(db)
-    counts: dict[str, int] = {}
-    for qid, vid, last_seen in rows:
-        seen = _as_utc(last_seen)
-        newer = [r for r in run_times.get((vid, qid), []) if seen is None or r > seen]
-        if len(newer) < ENDED_AFTER_MISSED_RUNS:
-            counts[qid] = counts.get(qid, 0) + 1
-    return counts
-
-
 @bp.get("/queries")
 def queries():
     """Old Query objects page -- now the Products list."""
@@ -623,29 +772,51 @@ def _apply_query_form(q: QueryObject) -> None:
     q.maximum_value = _num("maximum_value")
     q.category_id = request.form.get("category_id") or None
     q.dynamic_band = request.form.get("dynamic_band") == "on"
+    q.target_price = _num("target_price") or None
+
+
+def _new_product_id(db, content: str, category_id: str | None) -> str:
+    """``gpu-rtx-5090`` for "RTX 5090" in category ``gpu``, numbered if that is taken."""
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{category_id or ''} {content}".lower()).strip("-")[:100] or "product"
+    qid, n = slug, 2
+    while db.get(QueryObject, qid):
+        qid, n = f"{slug}-{n}", n + 1
+    return qid
 
 
 @bp.post("/queries")
 def create_query():
     db = get_db()
+    content = (request.form.get("content") or "").strip()
     qid = (request.form.get("id") or "").strip()
-    if not qid:
-        flash("id is required", "error")
+    if not content and not qid:
+        flash("a search phrase is required", "error")
         return redirect(url_for("products.products_list"))
-    if db.get(QueryObject, qid):
-        flash(f"query object '{qid}' already exists", "error")
+    if qid and db.get(QueryObject, qid):
+        flash(f"product '{qid}' already exists", "error")
         return redirect(url_for("products.products_list"))
+    qid = qid or _new_product_id(db, content, request.form.get("category_id"))
     q = QueryObject(id=qid)
     _apply_query_form(q)
     try:
         QuerySchema.model_validate(q.snapshot())
     except ValueError as exc:
-        flash(f"invalid query object: {exc}", "error")
+        flash(f"invalid product: {exc}", "error")
         return redirect(url_for("products.products_list"))
     db.add(q)
+    vendors = []
+    minute = zlib.crc32(qid.encode()) % 60  # spread the load over the hour
+    cron = {"day": f"{minute} 9 * * *", "6h": f"{minute} */6 * * *"}.get(request.form.get("every", ""))
+    if cron:
+        vendors = db.scalars(select(Vendor).where(Vendor.enabled.is_(True))).all()
+        db.add_all(Schedule(name=q.content, vendor_id=v.identifier, query_object_id=qid, cron=cron, options={}) for v in vendors)
     db.commit()
-    flash(f"product '{qid}' created -- add a schedule to start collecting prices", "ok")
-    return redirect(url_for("products.settings", qid=qid))
+    if vendors:
+        _reload_scheduler()
+    name = q.content or qid
+    flash(f"{name} added" + (f", {_cron_words(cron)[0].lower()}{_cron_words(cron)[1:]} UTC. Run it now to see prices straight away" if vendors
+                             else ". Run it or give it a schedule to collect prices"), "ok")
+    return redirect(url_for("products.overview", qid=qid))
 
 
 @bp.post("/queries/<qid>/update")
@@ -694,56 +865,6 @@ def apply_query_excludes(qid: str):
     return redirect(url_for("products.settings", qid=qid))
 
 
-# A listing absent from this many of its vendor's latest clean runs in a row
-# is treated as sold or ended. One miss isn't enough: search results shuffle
-# between runs, so a listing that's still for sale often drops off one page
-# of results and comes back on the next run.
-ENDED_AFTER_MISSED_RUNS = 2
-
-TRACKED_LISTING_SORTS = {
-    "last_seen": TrackedListing.last_seen_at.desc(),
-    "first_seen": TrackedListing.first_seen_at.desc(),
-    "price_asc": TrackedListing.last_price.asc(),
-    "price_desc": TrackedListing.last_price.desc(),
-}
-
-
-def _as_utc(dt):
-    if dt is None:
-        return None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
-def _run_times_by_vendor(db, qid: str) -> dict[str, list]:
-    """Sorted (desc) ``observed_at`` of every *trustworthy* scrape run per vendor
-    for a query object — used to tell whether a listing was in the most recent
-    run(s). A run with ``status == "error"`` (includes a blocked/challenge-page
-    scrape that returned zero listings) proves nothing about what's still
-    listed, so it is never held against a listing's absence. Neither is a run
-    left out of trends (e.g. one that kept far fewer listings than usual)."""
-    rows = db.execute(
-        select(PriceObservation.vendor_id, PriceObservation.observed_at)
-        .where(PriceObservation.query_object_id == qid, PriceObservation.status != "error",
-               PriceObservation.excluded.is_(False))
-        .order_by(PriceObservation.observed_at.desc())
-    ).all()
-    out: dict[str, list] = {}
-    for vid, at in rows:
-        out.setdefault(vid, []).append(_as_utc(at))
-    return out
-
-
-def _annotate_activity(rows, runs_by_vendor: dict[str, list]) -> None:
-    """Attach ``.active`` / ``.runs_missed`` to each TrackedListing in place. A
-    listing missing from its vendor's last ``ENDED_AFTER_MISSED_RUNS`` clean
-    runs has probably sold or ended."""
-    for t in rows:
-        seen = _as_utc(t.last_seen_at)
-        newer = [r for r in runs_by_vendor.get(t.vendor_id, []) if seen is None or r > seen]
-        t.runs_missed = len(newer)
-        t.active = t.runs_missed < ENDED_AFTER_MISSED_RUNS
-
-
 @bp.get("/queries/<qid>/listings")
 def query_listings(qid: str):
     """Old per-query listings page -- now the product's Listings tab."""
@@ -785,69 +906,19 @@ def delete_tracked(tracked_id: int):
 
 # ---- tracked listings (price-over-time by canonical URL) ----
 
-TRACKED_SORTS = {
-    "last_seen": TrackedListing.last_seen_at.desc(),
-    "first_seen": TrackedListing.first_seen_at.desc(),
-    "price_asc": TrackedListing.last_price.asc(),
-    "price_desc": TrackedListing.last_price.desc(),
-}
-
-
-def _all_run_times_by_key(db) -> dict[tuple[str, str], list]:
-    """(vendor_id, query_object_id) -> descending list of *trustworthy* run
-    ``observed_at`` — see :func:`_run_times_by_vendor` on why ``status ==
-    "error"`` runs (including a blocked/challenge-page scrape) are excluded."""
-    rows = db.execute(
-        select(PriceObservation.vendor_id, PriceObservation.query_object_id,
-               PriceObservation.observed_at)
-        .where(PriceObservation.status != "error", PriceObservation.excluded.is_(False))
-        .order_by(PriceObservation.observed_at.desc())
-    ).all()
-    out: dict[tuple[str, str], list] = {}
-    for vid, qid, at in rows:
-        out.setdefault((vid, qid), []).append(_as_utc(at))
-    return out
-
-
 @bp.get("/tracked")
 def tracked_listings():
     db = get_db()
-    stmt = select(TrackedListing)
-    if vendor := request.args.get("vendor_id"):
-        stmt = stmt.where(TrackedListing.vendor_id == vendor)
-    if qo := request.args.get("query_object_id"):
-        stmt = stmt.where(TrackedListing.query_object_id == qo)
-    if lt := request.args.get("listing_type"):
-        stmt = stmt.where(TrackedListing.listing_type == lt)
-    show = request.args.get("show", "visible")
-    if show == "visible":
-        stmt = stmt.where(~TrackedListing.hidden)
-    elif show == "hidden":
-        stmt = stmt.where(TrackedListing.hidden)
-    order = TRACKED_SORTS.get(request.args.get("sort", "last_seen"), TRACKED_SORTS["last_seen"])
-    rows = list(db.scalars(stmt.order_by(order).limit(500)).all())
-
-    runs = _all_run_times_by_key(db)
-    for t in rows:
-        seen = _as_utc(t.last_seen_at)
-        newer = [r for r in runs.get((t.vendor_id, t.query_object_id), [])
-                 if seen is None or r > seen]
-        t.runs_missed = len(newer)
-        t.active = t.runs_missed < ENDED_AFTER_MISSED_RUNS
-
-    status = request.args.get("status", "all")
-    if status == "active":
-        rows = [t for t in rows if t.active]
-    elif status == "inactive":
-        rows = [t for t in rows if not t.active]
-
+    page, counts = listing_query.find(db, request.args)
+    vmap = _vendor_map(db)
     return render_template(
         "tracked_listings.html",
-        rows=rows,
-        vmap=_vendor_map(db),
+        result=page,
+        counts=counts,
+        vmap=vmap,
         qmap=_query_map(db),
-        vendors=db.scalars(select(Vendor).order_by(Vendor.identifier)).all(),
-        queries=db.scalars(select(QueryObject).order_by(QueryObject.id)).all(),
+        vendors=sorted(vmap),
+        queries=db.scalars(select(QueryObject).order_by(QueryObject.content)).all(),
         args=request.args,
     )
 
@@ -875,6 +946,7 @@ def schedules():
     cat_rows = db.scalars(select(CategorySchedule).order_by(CategorySchedule.id)).all()
     return render_template(
         "schedules.html",
+        preselect=request.args.get("product", ""),
         schedules=rows,
         category_schedules=cat_rows,
         vendors=db.scalars(select(Vendor).order_by(Vendor.identifier)).all(),
@@ -970,6 +1042,36 @@ def _reload_scheduler() -> None:
         pass
 
 
+def _update_schedule(row: Schedule | CategorySchedule | None):
+    """Change a schedule's cron expression, or pause / resume it."""
+    from croniter import croniter
+
+    if row is None:
+        flash("schedule not found", "error")
+        return redirect(url_for("ui.schedules"))
+    cron = (request.form.get("cron") or "").strip()
+    if cron and not croniter.is_valid(cron):
+        flash(f"invalid cron: {cron!r}", "error")
+        return redirect(url_for("ui.schedules"))
+    row.cron = cron or row.cron
+    if "enabled" in request.form:
+        row.enabled = request.form["enabled"] == "1"
+    get_db().commit()
+    _reload_scheduler()
+    flash("schedule updated" if row.enabled else "schedule paused", "ok")
+    return redirect(_local_next() or url_for("ui.schedules"))
+
+
+@bp.post("/schedules/<int:sid>/update")
+def update_schedule(sid: int):
+    return _update_schedule(get_db().get(Schedule, sid))
+
+
+@bp.post("/schedules/category/<int:sid>/update")
+def update_category_schedule(sid: int):
+    return _update_schedule(get_db().get(CategorySchedule, sid))
+
+
 # ---- category schedules ----
 
 
@@ -1046,7 +1148,7 @@ def run_category_schedule(sid: int):
         flash(f"queued {len(jobs)} job(s) across {n_vendors} vendor(s)", "ok")
     except Exception as exc:  # noqa: BLE001
         flash(f"enqueue failed: {exc}", "error")
-    return redirect(url_for("ui.schedules"))
+    return redirect(_local_next() or url_for("ui.schedules"))
 
 
 # ---- runs (one scrape of one product at one vendor; a ``Job`` row) ----
@@ -1063,6 +1165,7 @@ def runs():
             pass
     return render_template(
         "runs.html",
+        limit=max(1, min(request.args.get("limit", 100, type=int), 500)),
         jobs=_jobs_query(db, request.args),
         vendors=db.scalars(select(Vendor).order_by(Vendor.identifier)).all(),
         vmap=_vendor_map(db),
@@ -1121,7 +1224,7 @@ def _run_changes(db, job: Job, listings, obs: PriceObservation | None) -> dict:
     for the first time, listings whose price moved, and listings this run
     counts as gone -- missing for the ``ENDED_AFTER_MISSED_RUNS``-th clean run
     in a row, so each ended listing is reported once, by the run that ended it."""
-    tracked_ids = {l.tracked_listing_id for l in listings if l.tracked_listing_id}
+    tracked_ids = {x.tracked_listing_id for x in listings if x.tracked_listing_id}
     points = db.scalars(
         select(ListingPricePoint)
         .where(ListingPricePoint.tracked_listing_id.in_(tracked_ids))
@@ -1132,18 +1235,18 @@ def _run_changes(db, job: Job, listings, obs: PriceObservation | None) -> dict:
         by_tracked.setdefault(p.tracked_listing_id, []).append(p)
 
     new, moved = [], []
-    for l in listings:
-        history = by_tracked.get(l.tracked_listing_id, [])
+    for item in listings:
+        history = by_tracked.get(item.tracked_listing_id, [])
         idx = next((i for i, p in enumerate(history) if p.job_id == job.job_id), None)
         if idx is None:
             continue
         if idx == 0:
-            new.append({"listing": l, "price": l.price})
-        elif history[idx - 1].price != l.price:
+            new.append({"listing": item, "price": item.price})
+        elif history[idx - 1].price != item.price:
             before = history[idx - 1].price
-            moved.append({"listing": l, "before": before, "price": l.price,
-                          "delta": l.price - before,
-                          "pct": (l.price - before) / before * 100 if before else None})
+            moved.append({"listing": item, "before": before, "price": item.price,
+                          "delta": item.price - before,
+                          "pct": (item.price - before) / before * 100 if before else None})
     moved.sort(key=lambda m: abs(m["pct"] or 0), reverse=True)
 
     def seen_in(run: PriceObservation) -> set[int]:
@@ -1197,8 +1300,8 @@ def run_detail(job_id: str):
         "run_detail.html", job=job, listings=listings, dropped=dropped, obs=obs,
         drop_groups=sorted(drop_groups.items(), key=lambda kv: -kv[1]),
         changes=_run_changes(db, job, listings, obs),
-        schedule=db.get(Schedule, job.schedule_id) if job.schedule_id else None,
         product=db.get(QueryObject, job.query_object_id),
+        schedule=db.get(Schedule, job.schedule_id) if job.schedule_id else None,
         anomalies=db.scalars(select(Anomaly).where(Anomaly.job_id == job_id).order_by(Anomaly.id)).all(),
         vmap=_vendor_map(db), qmap=_query_map(db),
     )
@@ -1230,28 +1333,60 @@ def cancel_job(job_id: str):
     j = db.get(Job, job_id)
     if j is None:
         flash("run not found", "error")
-    elif j.status not in ("queued", "running"):
+    elif j.status not in OPEN_STATUSES:
         flash(f"run is already {j.status}, nothing to cancel", "error")
     else:
-        if j.msg_id:
-            delete_message(j.msg_id, settings=_settings())
-        j.status = "canceled"
+        cancel_run(db, j, settings=_settings())
         db.commit()
         flash(f"run {job_id[:8]} canceled and removed from the queue", "ok")
     return redirect(request.referrer or url_for("ui.runs"))
 
 
+@bp.post("/runs/<job_id>/rerun")
+def rerun_job(job_id: str):
+    db = get_db()
+    j = db.get(Job, job_id)
+    if j is None:
+        flash("run not found", "error")
+        return redirect(url_for("ui.runs"))
+    try:
+        fresh = rerun(db, j, scheduled_by="panel:rerun", settings=_settings())
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 - e.g. Redis is down
+        db.rollback()
+        flash(f"could not start the run: {exc}", "error")
+        return redirect(url_for("ui.run_detail", job_id=job_id))
+    flash("new run queued", "ok")
+    return redirect(url_for("ui.run_detail", job_id=fresh.job_id))
+
+
 @bp.post("/queue/purge")
 def purge_queue_view():
     db = get_db()
-    removed = purge_queue(settings=_settings())
-    n = 0
-    for j in db.scalars(select(Job).where(Job.status.in_(("queued", "running")))).all():
-        j.status = "canceled"
-        n += 1
+    removed, n = purge_runs(db, settings=_settings())
     db.commit()
     flash(f"purged {removed} queued message(s); marked {n} run(s) canceled", "ok")
     return redirect(request.referrer or url_for("ui.runs"))
+
+
+@bp.post("/deadletter/<entry_id>/retry")
+def retry_deadletter_view(entry_id: str):
+    db = get_db()
+    try:
+        fresh = retry_dead(db, entry_id, settings=_settings())
+        db.commit()
+        flash(f"queued as new run {fresh.job_id[:8]}", "ok")
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        flash(f"could not retry: {exc}", "error")
+    return redirect(url_for("ui.runs", status="dead"))
+
+
+@bp.post("/deadletter/clear")
+def clear_deadletter_view():
+    n = delete_deadletter(settings=_settings())
+    flash(f"cleared {n} dead-letter entr{'y' if n == 1 else 'ies'}; the runs stay in the history", "ok")
+    return redirect(url_for("ui.runs", status="dead"))
 
 
 # ---- nodes ----
@@ -1260,55 +1395,70 @@ def purge_queue_view():
 @bp.get("/nodes")
 def nodes():
     db = get_db()
-    rows = db.scalars(select(Node).order_by(Node.id)).all()
+    settings = _settings()
+    targets: list[str] = []
+    problem = ""
+    try:
+        with open_provisioner(settings) as provisioner:
+            targets = provisioner.targets()
+    except ProvisioningError as exc:
+        problem = str(exc)
+    env = settings.worker_base_env()
+    env["ORCHESTRATOR_TOKEN"] = "••••••"
+    env["REDIS_URL"] = mask_url_password(env["REDIS_URL"])
     return render_template(
         "nodes.html",
-        nodes=rows,
-        settings=_settings(),
-        worker_env=_settings().worker_base_env(),
+        nodes=db.scalars(select(Node).order_by(Node.id)).all(),
+        settings=settings,
+        worker_env=env,
         jobs_per_min=_jobs_per_min_by_node(db),
+        targets=targets,
+        problem=problem,
     )
 
 
 @bp.post("/nodes")
 def create_node():
     settings = _settings()
+    form = request.form
+    replicas = form.get("replicas", type=int)
     spec = NodeSpec(
-        image=request.form.get("image") or settings.worker_image,
-        replicas=int(request.form.get("replicas") or 1),
-        name=request.form.get("name") or None,
-        cpu=_int_or_none(request.form.get("cpu")),
-        memory_mb=_int_or_none(request.form.get("memory_mb")),
-        gpu_class=request.form.get("gpu_class") or None,
+        image=form.get("image") or settings.worker_image,
+        replicas=1 if replicas is None else replicas,
+        name=form.get("name") or None,
+        cpu=form.get("cpu", type=int),
+        memory_mb=form.get("memory_mb", type=int),
+        gpu_class=form.get("gpu_class") or None,
+        target=form.get("target") or None,
     )
     try:
-        provisioner = get_provisioner(settings)
-        info = provisioner.create_node(spec)
-        provisioner.close()
+        with open_provisioner(settings) as provisioner:
+            info = provisioner.create_node(spec)
     except ProvisioningError as exc:
         flash(str(exc), "error")
         return redirect(url_for("ui.nodes"))
-
-    _upsert_node_row(info)
+    db = get_db()
+    save_node(db, info)
+    db.commit()
     flash(f"node '{info.id}' created with {info.replicas_desired} replica(s)", "ok")
     return redirect(url_for("ui.nodes"))
 
 
 @bp.post("/nodes/<node_id>/scale")
 def scale_node(node_id: str):
-    try:
-        target = int(request.form.get("replicas"))
-    except (TypeError, ValueError):
+    target = request.form.get("replicas", type=int)
+    if target is None:
         flash("replicas must be a whole number", "error")
         return redirect(url_for("ui.nodes"))
     try:
-        provisioner = get_provisioner(_settings())
-        info = provisioner.scale(node_id, target)
-        provisioner.close()
-    except (ProvisioningError, ValueError) as exc:
+        with open_provisioner(_settings()) as provisioner:
+            info = provisioner.scale(node_id, target)
+    except ProvisioningError as exc:
         flash(str(exc), "error")
         return redirect(url_for("ui.nodes"))
-    _upsert_node_row(info)
+    db = get_db()
+    save_node(db, info)
+    db.commit()
     flash(
         f"node '{node_id}' scaled to {info.replicas_desired} replica(s) "
         f"({info.replicas_running} running)",
@@ -1319,42 +1469,21 @@ def scale_node(node_id: str):
 
 @bp.post("/nodes/<node_id>/delete")
 def delete_node(node_id: str):
+    db = get_db()
+    row = db.get(Node, node_id)
     try:
-        provisioner = get_provisioner(_settings())
-        provisioner.delete_node(node_id)
-        provisioner.close()
+        # a node whose containers are already gone only needs its row removed
+        if row is None or row.status != "gone":
+            with open_provisioner(_settings()) as provisioner:
+                provisioner.delete_node(node_id)
     except ProvisioningError as exc:
         flash(str(exc), "error")
         return redirect(url_for("ui.nodes"))
-    db = get_db()
-    row = db.get(Node, node_id)
     if row:
         db.delete(row)
         db.commit()
     flash(f"node '{node_id}' deleted and its worker containers stopped", "ok")
     return redirect(url_for("ui.nodes"))
-
-
-def _int_or_none(v):
-    try:
-        return int(v) if v not in (None, "") else None
-    except ValueError:
-        return None
-
-
-def _upsert_node_row(info) -> None:
-    db = get_db()
-    now = datetime.now(timezone.utc)
-    row = db.get(Node, info.id) or Node(id=info.id, created_at=now)
-    row.provider = info.provider
-    row.status = info.status
-    row.replicas_desired = info.replicas_desired
-    row.replicas_running = info.replicas_running
-    row.image = info.image or row.image
-    row.meta = info.meta
-    row.last_seen_at = now
-    db.add(row)
-    db.commit()
 
 
 # ---- database ----

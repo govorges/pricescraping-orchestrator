@@ -43,17 +43,16 @@ def test_products_list_shows_schedule_state(client):
 
 
 def test_products_list_preselects_category_filter(client):
-    """?category_id= (used by the Categories page and the old /insights redirect) preselects that category chip."""
+    """?category_id= (used by the Categories page and the old /insights redirect) preselects that category."""
     _seed()
     html = client.get("/products?category_id=gpu").get_data(as_text=True)
-    assert 'data-cat="gpu" aria-pressed="true"' in html
-    assert 'data-cat="" aria-pressed="false"' in html
+    assert '<option value="gpu" selected>' in html
 
 
 def test_product_tabs_render_and_mark_the_current_one(client):
     """Overview, Listings and Settings all render inside the product frame, each marking itself as the current tab."""
     _seed()
-    for path, label in [("", "Overview"), ("/listings", "Listings"), ("/settings", "Settings")]:
+    for path in ("", "/listings", "/settings"):
         r = client.get(f"/products/gpu-rtx-5090{path}")
         assert r.status_code == 200, path
         html = r.get_data(as_text=True)
@@ -93,11 +92,11 @@ def test_run_now_returns_to_the_page_it_was_pressed_on(client, fake_redis):
     assert r.headers["Location"].endswith("/schedules")
 
 
-def test_create_and_update_land_on_the_products_settings(client):
+def test_create_lands_on_the_product_and_update_on_its_settings(client):
     """Creating a product goes straight to its Settings tab (to add a schedule); saving the form stays there."""
     _seed()
     r = client.post("/queries", data={"id": "gpu-rx-9070", "content": "RX 9070"})
-    assert r.headers["Location"].endswith("/products/gpu-rx-9070/settings")
+    assert r.headers["Location"].endswith("/products/gpu-rx-9070")
     r = client.post("/queries/gpu-rx-9070/update", data={"content": "RX 9070 XT"})
     assert r.headers["Location"].endswith("/products/gpu-rx-9070/settings")
     with session_scope() as db:

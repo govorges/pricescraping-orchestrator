@@ -9,10 +9,11 @@ delete form posts still live in ``views`` -- only where they land changed.
 
 from __future__ import annotations
 
-from flask import Blueprint, abort, render_template, request
+from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
 from sqlalchemy import case, func, select
 
 from orchestrator import get_db
+from orchestrator.bands import bands_by_vendor
 from orchestrator.models import (
     Anomaly,
     Category,
@@ -22,50 +23,46 @@ from orchestrator.models import (
     QueryObject,
     Schedule,
     TrackedListing,
+    Vendor,
 )
-from orchestrator.bands import bands_by_vendor
+from orchestrator.runs import enqueue_run, has_open_run
+from orchestrator.timeutil import as_utc
+from orchestrator.ui import listing_query
 from orchestrator.ui.insights import _leaderboard, _query_insights
 from orchestrator.ui.views import (
-    TRACKED_LISTING_SORTS,
-    _annotate_activity,
+    _local_next,
+    _products_without_listings,
     _query_price_stats,
-    _run_times_by_vendor,
     _vendor_map,
 )
 
 bp = Blueprint("products", __name__, template_folder="templates")
 
 
-def _run_states(db, qids: list[str]) -> dict[str, dict]:
-    """Per product: its most recent job, how many of its latest runs came back
-    empty (a sign the vendor's selectors drifted), and whether anything
-    schedules it -- directly or through its category."""
-    scheduled = {
-        qid for (qid,) in db.execute(
-            select(Schedule.query_object_id).where(Schedule.enabled).distinct()
-        ).all()
+def _run_states(db) -> dict[str, dict]:
+    """Per product: its latest run, whether its latest runs all came back empty (a sign the
+    vendor's selectors drifted), and whether anything schedules it -- directly or through its
+    category. A handful of queries however many products there are."""
+    scheduled = set(db.scalars(select(Schedule.query_object_id).where(Schedule.enabled)))
+    scheduled_cats = set(db.scalars(select(CategorySchedule.category_id).where(CategorySchedule.enabled)))
+    rank = func.row_number().over(
+        partition_by=Job.query_object_id, order_by=Job.created_at.desc()
+    ).label("n")
+    jobs = select(Job.query_object_id, Job.status, Job.result_at, Job.created_at, rank).subquery()
+    latest = {
+        qid: (status, as_utc(result_at or created_at))
+        for qid, status, result_at, created_at, _ in db.execute(select(jobs).where(jobs.c.n == 1))
     }
-    scheduled_cats = {
-        cid for (cid,) in db.execute(
-            select(CategorySchedule.category_id).where(CategorySchedule.enabled).distinct()
-        ).all()
-    }
-    cat_of = dict(db.execute(select(QueryObject.id, QueryObject.category_id)).all())
-    out = {}
-    for qid in qids:
-        last_job = db.scalars(
-            select(Job).where(Job.query_object_id == qid).order_by(Job.created_at.desc()).limit(1)
-        ).first()
-        recent = db.scalars(
-            select(PriceObservation).where(PriceObservation.query_object_id == qid)
-            .order_by(PriceObservation.observed_at.desc()).limit(2)
-        ).all()
-        out[qid] = {
-            "job": last_job,
-            "zero_runs": len(recent) if recent and all((o.listings_kept or 0) == 0 for o in recent) else 0,
-            "scheduled": qid in scheduled or cat_of.get(qid) in scheduled_cats,
+    empty = _products_without_listings(db)
+    return {
+        qid: {
+            "status": latest.get(qid, (None, None))[0],
+            "at": latest.get(qid, (None, None))[1],
+            "zero_runs": qid in empty,
+            "scheduled": qid in scheduled or category_id in scheduled_cats,
         }
-    return out
+        for qid, category_id in db.execute(select(QueryObject.id, QueryObject.category_id))
+    }
 
 
 def _product_or_404(db, qid: str) -> QueryObject:
@@ -90,14 +87,6 @@ def _schedules_for(db, q: QueryObject) -> tuple[list[Schedule], list[CategorySch
     return list(direct), list(via_category)
 
 
-def _active_listing_count(db, qid: str) -> int:
-    rows = db.scalars(
-        select(TrackedListing).where(TrackedListing.query_object_id == qid, ~TrackedListing.hidden)
-    ).all()
-    _annotate_activity(rows, _run_times_by_vendor(db, qid))
-    return sum(1 for t in rows if t.active)
-
-
 def _frame(db, q: QueryObject, tab: str) -> dict:
     """What the shared product header and tab strip (``_product.html``) need."""
     direct, via_category = _schedules_for(db, q)
@@ -110,7 +99,7 @@ def _frame(db, q: QueryObject, tab: str) -> dict:
         "tab": tab,
         "vmap": _vendor_map(db),
         "product": {
-            "active_listings": _active_listing_count(db, q.id),
+            "active_listings": listing_query.active_counts(db).get(q.id, 0),
             "schedules_enabled": sum(1 for s in [*direct, *via_category] if s.enabled),
             "open_anomalies": open_anomalies,
         },
@@ -128,10 +117,38 @@ def products_list():
         "products.html",
         rows=rows,
         queries={q.id: q for q in db.scalars(select(QueryObject)).all()},
-        run_state=_run_states(db, [r["id"] for r in rows]),
+        run_state=_run_states(db),
         categories=db.scalars(select(Category).order_by(Category.id)).all(),
         category_id=request.args.get("category_id", ""),
     )
+
+
+@bp.post("/products/<qid>/run")
+def run_now(qid: str):
+    """Scrape this product now, at every enabled vendor that isn't already on it."""
+    db = get_db()
+    q = _product_or_404(db, qid)
+    vendors = db.scalars(select(Vendor).where(Vendor.enabled.is_(True)).order_by(Vendor.name)).all()
+    schedules = {s.vendor_id: s for s in q.schedules}
+    try:
+        started = [
+            v.name or v.identifier for v in vendors if not has_open_run(db, v.identifier, q.id)
+            and enqueue_run(db, v, q, scheduled_by="panel:run-product",
+                            options=schedules[v.identifier].options if v.identifier in schedules else None,
+                            schedule_id=schedules[v.identifier].id if v.identifier in schedules else None,
+                            settings=current_app.config["SETTINGS"])
+        ]
+        db.commit()
+    except Exception as exc:  # noqa: BLE001 - e.g. Redis is down
+        db.rollback()
+        flash(f"could not start the run: {exc}", "error")
+    else:
+        name = q.content or q.id
+        if started:
+            flash(f"{name}: run queued at {' and '.join(started)}", "ok")
+        else:
+            flash(f"{name} is already being scraped" if vendors else "no vendor is switched on", "error")
+    return redirect(_local_next() or request.referrer or url_for("products.overview", qid=qid))
 
 
 @bp.get("/products/<qid>")
@@ -146,46 +163,7 @@ def listings(qid: str):
     db = get_db()
     q = _product_or_404(db, qid)
 
-    stmt = select(TrackedListing).where(TrackedListing.query_object_id == qid)
-    if vendor := request.args.get("vendor_id"):
-        stmt = stmt.where(TrackedListing.vendor_id == vendor)
-    if listing_type := request.args.get("listing_type"):
-        stmt = stmt.where(TrackedListing.listing_type == listing_type)
-    show = request.args.get("show", "visible")
-    if show == "visible":
-        stmt = stmt.where(~TrackedListing.hidden)
-    elif show == "hidden":
-        stmt = stmt.where(TrackedListing.hidden)
-    order = TRACKED_LISTING_SORTS.get(request.args.get("sort", "last_seen"),
-                                      TRACKED_LISTING_SORTS["last_seen"])
-    rows = list(db.scalars(stmt.order_by(order).limit(500)).all())
-
-    runs_by_vendor = _run_times_by_vendor(db, qid)
-    _annotate_activity(rows, runs_by_vendor)
-
-    status = request.args.get("status", "all")
-    if status == "active":
-        rows = [t for t in rows if t.active]
-    elif status == "inactive":
-        rows = [t for t in rows if not t.active]
-
-    hide_counts = dict(
-        db.execute(
-            select(TrackedListing.hidden, func.count())
-            .where(TrackedListing.query_object_id == qid)
-            .group_by(TrackedListing.hidden)
-        ).all()
-    )
-    all_rows = db.scalars(
-        select(TrackedListing).where(TrackedListing.query_object_id == qid, ~TrackedListing.hidden)
-    ).all()
-    _annotate_activity(all_rows, runs_by_vendor)
-    counts = {
-        "visible": hide_counts.get(False, 0),
-        "hidden": hide_counts.get(True, 0),
-        "active": sum(1 for t in all_rows if t.active),
-        "inactive": sum(1 for t in all_rows if not t.active),
-    }
+    page, counts = listing_query.find(db, request.args, qid=qid, default_sort="price_asc")
     vendors_used = sorted(
         vid for (vid,) in db.execute(
             select(TrackedListing.vendor_id).where(TrackedListing.query_object_id == qid).distinct()
@@ -194,7 +172,7 @@ def listings(qid: str):
     return render_template(
         "product_listings.html",
         **_frame(db, q, "listings"),
-        rows=rows,
+        result=page,
         vendors_used=vendors_used,
         counts=counts,
         args=request.args,

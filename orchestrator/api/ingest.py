@@ -28,7 +28,7 @@ from flask import Blueprint, current_app, jsonify, request
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from orchestrator import get_db
+from orchestrator import alerts, get_db
 from orchestrator.classify import classify_listing_type, parts_condition
 from orchestrator.logging import get_logger
 from orchestrator.models import (
@@ -37,18 +37,15 @@ from orchestrator.models import (
     Listing,
     ListingPricePoint,
     PriceObservation,
+    QueryObject,
     TrackedListing,
 )
 from orchestrator.schemas import DroppedListingIn, ListingResultIn, ScrapeResultIn
+from orchestrator.security import same
+from orchestrator.timeutil import as_utc
 from orchestrator.urlnorm import canonical_url
 
 log = get_logger("orchestrator.ingest")
-
-
-def _aware_utc(dt: datetime) -> datetime:
-    """SQLite round-trips ``DateTime(timezone=True)`` values as naive; normalise
-    before comparing against a freshly-parsed (tz-aware) pydantic datetime."""
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 bp = Blueprint("ingest", __name__)
 
@@ -59,7 +56,7 @@ _REQUIRED = {"job_id", "vendor_id", "query_object_id", "observed_date", "status"
 def _authorized() -> bool:
     token = current_app.config["SETTINGS"].ingest_token
     header = request.headers.get("Authorization", "")
-    return header.startswith("Bearer ") and header[7:] == token
+    return header.startswith("Bearer ") and same(header[7:], token)
 
 
 @bp.post("/api/v1/ingest/scrape-results")
@@ -82,12 +79,14 @@ def ingest_scrape_result():
 
     result = _drop_parts_listings(result)
     db = get_db()
+    _upsert_job(db, result)  # first: the listings below reference it
+    db.flush()
     _upsert_observation(db, result)
     _replace_listings(db, result)
     _replace_dropped_listings(db, result)
-    _upsert_job(db, result)
-    _detect_anomalies(db, result.job_id)
+    events = _detect_anomalies(db, result)
     db.commit()
+    alerts.send(events, current_app.config["SETTINGS"])
 
     log.info(
         "ingested job=%s vendor=%s status=%s kept=%s",
@@ -99,17 +98,24 @@ def ingest_scrape_result():
     return jsonify({"accepted": True}), 202
 
 
-def _detect_anomalies(db, job_id: str) -> None:
+def _detect_anomalies(db, result: ScrapeResultIn) -> list[dict]:
     """Run the anomaly checks for this run inside a savepoint: a bug in a
-    check must never cost us the scrape result itself."""
+    check must never cost us the scrape result itself. Returns the alerts to
+    send once the result is committed."""
     from orchestrator.anomalies import detect_for_run  # imports this module
 
     db.flush()
     try:
         with db.begin_nested():
-            detect_for_run(db, job_id)
+            created = detect_for_run(db, result.job_id)
+            db.flush()  # ids, for links
+            q = db.get(QueryObject, result.query_object_id)
+            product = q.content or q.id if q else result.query_object_id
+            settings = current_app.config["SETTINGS"]
+            return [e for a in created if (e := alerts.anomaly_event(a, product, settings))]
     except Exception:  # noqa: BLE001
-        log.exception("anomaly detection failed for job=%s", job_id)
+        log.exception("anomaly detection failed for job=%s", result.job_id)
+        return []
 
 
 def parts_drop_reason(condition: str) -> str:
@@ -254,15 +260,20 @@ def _track_listing(
         db.add(tracked)
         db.flush()  # assign tracked.id before it's referenced below
     else:
-        tracked.query_object_id = result.query_object_id
-        tracked.link = item.link
-        tracked.title = item.title or tracked.title
-        tracked.image = item.image or tracked.image
-        if listing_type != "unknown":
-            tracked.listing_type = listing_type
-        tracked.last_price = item.price
-        if result.observed_at >= _aware_utc(tracked.last_seen_at):
+        # A result that sat in a worker's spool can arrive after newer ones; it adds to the
+        # history below but must not turn the latest price back.
+        if result.observed_at >= as_utc(tracked.last_seen_at):
+            tracked.query_object_id = result.query_object_id
+            tracked.link = item.link
+            tracked.title = item.title or tracked.title
+            tracked.image = item.image or tracked.image
+            if listing_type != "unknown":
+                tracked.listing_type = listing_type
+            tracked.last_price = item.price
             tracked.last_seen_at = result.observed_at
+        if result.observed_at < as_utc(tracked.first_seen_at):
+            tracked.first_price = item.price
+            tracked.first_seen_at = result.observed_at
 
     exists = db.scalar(
         select(ListingPricePoint).where(
@@ -296,6 +307,7 @@ def _upsert_job(db, result: ScrapeResultIn) -> None:
         )
         db.add(job)
     job.status = result.status
+    job.attempt = result.attempt
     job.result_at = result.observed_at
     job.duration_ms = result.duration_ms
     node_id = (result.worker or {}).get("node")

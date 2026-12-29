@@ -5,7 +5,7 @@
    ``Job.result_at`` directly (see :func:`_jobs_per_min_by_node`).
 2. The Query objects list's "median · N obs" is now "median · N active
    listings" -- the count of currently-active tracked listings, not a raw
-   observation count (see :func:`_active_listing_counts`).
+   observation count (see :func:`active_counts`).
 """
 
 from __future__ import annotations
@@ -13,7 +13,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orchestrator.models import Job, PriceObservation, TrackedListing
-from orchestrator.ui.views import _active_listing_counts, _job_counts_since, _jobs_per_min_by_node
+from orchestrator.ui.listing_query import active_counts
+from orchestrator.ui.views import _job_counts_since, _jobs_per_min_by_node
 
 VENDOR = "usa_ebay"
 QID = "gpu-rtx-5090"
@@ -80,7 +81,7 @@ def _obs(db, *, observed_at, status="ok"):
     )
 
 
-def test_active_listing_counts_excludes_ended_and_hidden(db_session):
+def testactive_counts_excludes_ended_and_hidden(db_session):
     """A listing missing from the last two clean runs doesn't count as active, and hidden listings never count at all."""
     now = datetime.now(timezone.utc)
     earlier_run = now - timedelta(days=2)
@@ -97,6 +98,6 @@ def test_active_listing_counts_excludes_ended_and_hidden(db_session):
     _obs(db_session, observed_at=now)  # the latest trustworthy run
     db_session.flush()
 
-    counts = _active_listing_counts(db_session)
+    counts = active_counts(db_session)
 
     assert counts.get(QID, 0) == 1

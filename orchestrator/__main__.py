@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 
+import waitress
+
 from orchestrator import create_app
 from orchestrator.db import create_all
 from orchestrator.logging import get_logger
@@ -31,12 +33,9 @@ def main() -> None:
         log.info("created tables for %s", settings.database_url)
 
     app = create_app(settings, start_scheduler=args.scheduler)
-    app.run(
-        host=args.host or settings.host,
-        port=args.port or settings.port,
-        debug=False,
-        use_reloader=False,
-    )
+    host, port = args.host or settings.host, args.port or settings.port
+    log.info("serving on http://%s:%d", host, port)
+    waitress.serve(app, host=host, port=port, threads=8, ident=None)
 
 
 if __name__ == "__main__":

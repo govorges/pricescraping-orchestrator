@@ -7,8 +7,8 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from orchestrator import get_db
-from orchestrator.models import Category, QueryObject
 from orchestrator.api.schedules import _sync_scheduler
+from orchestrator.models import Category, QueryObject
 from orchestrator.schemas import QueryObject as QueryObjectSchema
 
 bp = Blueprint("queries", __name__, url_prefix="/api/v1/query-objects")
@@ -22,6 +22,7 @@ _FIELDS = (
     "minimum_value",
     "maximum_value",
     "dynamic_band",
+    "target_price",
 )
 
 
@@ -37,6 +38,7 @@ def query_dict(q: QueryObject) -> dict:
         "minimum_value": q.minimum_value,
         "maximum_value": q.maximum_value,
         "dynamic_band": bool(q.dynamic_band),
+        "target_price": q.target_price,
         "category_id": q.category_id,
         "effective_exclude": q.effective_exclude(),
         "effective_minimum_value": lo,

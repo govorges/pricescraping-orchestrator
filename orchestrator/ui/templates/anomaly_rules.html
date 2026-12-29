@@ -54,6 +54,13 @@
   <input type="hidden" name="scope" value="{{ scope }}">
   <div class="row halves">
     <section class="panel rule">
+      {{ head('target', "a listing you'd want to buy") }}
+      <p class="rule-line">Flag a listing that comes down to its product's target price, or first appears at or below it.
+        Set the target on each product's Settings tab. Auctions, and listings below the outlier rule's low line, don't count.</p>
+      <div class="rule-foot">When flagged {{ action_select('target', {'flag': 'Flag for review', 'log': 'Just log it (alerts are still sent)'}) }}{{ stat('target') }}</div>
+    </section>
+
+    <section class="panel rule">
       {{ head('outlier', "one listing far from its run's median") }}
       <p class="rule-line">Flag a listing priced below {{ num('outlier', 'low_pct', 'Low threshold percent') }}% or above
         {{ num('outlier', 'high_pct', 'High threshold percent') }}% of its run's median.</p>

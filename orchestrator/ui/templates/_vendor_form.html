@@ -48,6 +48,15 @@
       <span class="subid">url.end · appended after the query (sort params etc.)</span></label>
     <input name="url_end" value="{{ cfg.get('url', {}).get('end', '') }}" placeholder="&_sop=15">
 
+    <label>Result pages
+      <span class="subid">url.pagination · optional; lets a schedule read more than one page (max_pages)</span></label>
+    {% set paging = cfg.get('url', {}).get('pagination') or {} %}
+    <div style="display:flex; gap:8px; flex-wrap:wrap">
+      <input name="page_param" value="{{ paging.get('param', '') }}" placeholder="page parameter, e.g. _pgn" aria-label="Page parameter" style="flex:2 1 12rem">
+      <input name="page_start" type="number" value="{{ paging.get('start', 1) }}" aria-label="Value for the first page" title="Value that means the first page (usually 1 or 0)" style="flex:1 1 5rem">
+      <input name="page_step" type="number" min="1" value="{{ paging.get('step', 1) }}" aria-label="Step per page" title="Added for each further page: 1, or the page size on sites that count rows" style="flex:1 1 5rem">
+    </div>
+
     <label>Preload URL
       <span class="subid">optional · visited first to pick up cookies / consent</span></label>
     <input name="preload" value="{{ cfg.get('preload') or '' }}" placeholder="(none)">
@@ -59,6 +68,10 @@
     <label>Challenge markers
       <span class="subid">one per line · page text that means "blocked, retry"</span></label>
     <textarea name="challenge_markers" style="min-height:4rem">{{ (cfg.get('challenge_markers') or []) | join('\n') }}</textarea>
+
+    <label>No-results text
+      <span class="subid">one per line · what the page says when a search is really empty; without a match, an empty page is reported as an error</span></label>
+    <textarea name="no_results_markers" style="min-height:4rem">{{ (cfg.get('no_results_markers') or []) | join('\n') }}</textarea>
 
     <label>Listings selector
       <span class="subid">selectors.listings · one CSS match per listing (required)</span></label>

@@ -1,0 +1,80 @@
+{# The listing table shared by the Listings page and each product's Listings tab. #}
+{% from "_macros.html" import vendor_tip, query_tip %}
+
+{% macro opt(value, label, current) %}<option value="{{ value }}" {{ 'selected' if current == value }}>{{ label }}</option>{% endmacro %}
+
+{% macro listing_filters(action, args, counts, vendors, vmap, products=None) %}
+{% set status = args.get('status', 'active') %}
+<form class="toolbar" method="get" action="{{ action }}" data-autosubmit>
+  <span class="search">
+    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg>
+    <input type="search" name="q" value="{{ args.get('q', '') }}" data-page-search placeholder="Search titles…" aria-label="Search titles">
+    <kbd>/</kbd>
+  </span>
+  <select name="status" aria-label="Status">
+    {{ opt('active', 'For sale (%d)' % counts.active, status) }}{{ opt('inactive', 'Ended or sold (%d)' % counts.inactive, status) }}
+    {{ opt('all', 'For sale and ended', status) }}{{ opt('hidden', 'Hidden by you (%d)' % counts.hidden, status) }}
+  </select>
+  {% if products is not none %}
+  <select name="query_object_id" aria-label="Product">{{ opt('', 'Every product', args.get('query_object_id', '')) }}
+    {% for q in products %}{{ opt(q.id, q.content or q.id, args.get('query_object_id')) }}{% endfor %}</select>
+  {% endif %}
+  {% if vendors | length > 1 %}
+  <select name="vendor_id" aria-label="Vendor">{{ opt('', 'Every vendor', args.get('vendor_id', '')) }}
+    {% for v in vendors %}{{ opt(v, vmap[v].name if v in vmap and vmap[v].name else v, args.get('vendor_id')) }}{% endfor %}</select>
+  {% endif %}
+  <select name="listing_type" aria-label="Type">
+    {{ opt('', 'Any type', args.get('listing_type', '')) }}{{ opt('buy_now', 'Buy it now', args.get('listing_type')) }}{{ opt('auction', 'Auction', args.get('listing_type')) }}
+  </select>
+  <select name="sort" aria-label="Sort">
+    {% set sort = args.get('sort', 'price_asc' if products is none else 'last_seen') %}
+    {{ opt('price_asc', 'Cheapest first', sort) }}{{ opt('price_desc', 'Dearest first', sort) }}{{ opt('change_asc', 'Biggest drop', sort) }}
+    {{ opt('last_seen', 'Seen last', sort) }}{{ opt('first_seen', 'Newest', sort) }}
+  </select>
+  <noscript><button class="btn sm">Apply</button></noscript>
+</form>
+{% endmacro %}
+
+{% macro listing_table(page, vmap, qmap=None) %}
+{% if page.rows %}
+<div class="table-wrap"><table class="ltable">
+  <thead><tr>
+    <th>Listing</th>{% if qmap is not none %}<th class="hide-s">Product</th>{% endif %}<th class="hide-s">Vendor</th>
+    <th class="num">Price</th><th class="num" title="Since it was first seen">Change</th><th class="hide-s">Seen</th><th class="hide-s"></th>
+  </tr></thead>
+  <tbody>
+  {% for t in page.rows %}
+  <tr class="{{ 'ended' if not t.active or t.hidden }}">
+    <td><div class="lcell">
+      {% if t.image %}<img src="{{ t.image }}" loading="lazy" alt="" width="40" height="40">{% endif %}
+      <span><a class="ltitle" href="{{ url_for('ui.tracked_listing_detail', tracked_id=t.id) }}">{{ t.title or t.canonical_url }}</a>
+        <span class="lmeta">
+          {%- if t.listing_type == 'auction' %}<span class="badge auction">auction</span>{% endif %}
+          {%- if t.hidden %}<span class="badge canceled">hidden</span>{% elif not t.active %}<span class="badge canceled" title="Missing from its vendor's last two clean runs">ended</span>{% endif -%}
+        </span></span>
+    </div></td>
+    {% if qmap is not none %}<td class="hide-s"><a href="{{ url_for('products.overview', qid=t.query_object_id) }}">{{ query_tip(t.query_object_id, qmap) }}</a></td>{% endif %}
+    <td class="hide-s">{{ vendor_tip(t.vendor_id, vmap) }}</td>
+    <td class="num price">{{ t.last_price | money }}</td>
+    <td class="num">{% if t.price_change_pct %}<span class="delta {{ 'up' if t.price_change_pct < 0 else 'down' }}" title="was {{ t.first_price | money }}">{{ '%+.1f%%' % t.price_change_pct }}</span>{% endif %}</td>
+    <td class="hide-s muted" title="{{ t.observations_count }} sighting{{ 's' if t.observations_count != 1 }} since {{ t.first_seen_at.strftime('%b %d, %Y') }}">{{ t.last_seen_at | reltime }}</td>
+    <td class="hide-s"><div class="rowact">
+      {% if t.link %}<a class="btn ghost sm" href="{{ t.link }}" target="_blank" rel="noopener">Open ↗</a>{% endif %}
+      <form class="inline" method="post" action="{{ url_for('ui.unhide_tracked' if t.hidden else 'ui.hide_tracked', tracked_id=t.id) }}">
+        <button class="btn ghost sm" type="submit" title="{{ 'Count it in prices again' if t.hidden else 'Leave it out of lists and prices' }}">{{ 'Unhide' if t.hidden else 'Hide' }}</button></form>
+    </div></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% if page.pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  <span class="muted">{{ '{:,}'.format(page.start) }}–{{ '{:,}'.format(page.start + page.rows | length - 1) }} of {{ '{:,}'.format(page.total) }}</span>
+  {% if page.number > 1 %}<a class="btn ghost sm" rel="prev" href="{{ page.url(page.number - 1) }}">← Previous</a>{% endif %}
+  {% if page.number < page.pages %}<a class="btn ghost sm" rel="next" href="{{ page.url(page.number + 1) }}">Next →</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<div class="panel empty"><b>No listings match</b>Loosen the filters{% if request.args %}, or <a href="{{ request.path }}">clear them all</a>{% endif %}.</div>
+{% endif %}
+{% endmacro %}

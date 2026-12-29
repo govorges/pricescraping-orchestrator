@@ -19,9 +19,15 @@ def desired_replicas(
 ) -> int:
     """One replica per ``per_replica_target`` outstanding jobs, clamped.
 
-    ``queue_len`` is undelivered stream depth; ``pending`` is claimed-but-unacked.
+    ``queue_len`` counts jobs no worker has claimed; ``pending`` is claimed-but-unacked.
     """
     per_replica_target = max(per_replica_target, 1)
     outstanding = max(queue_len, 0) + max(pending, 0)
     want = math.ceil(outstanding / per_replica_target) if outstanding else min_replicas
     return max(min_replicas, min(want, max_replicas))
+
+
+def spread(total: int, nodes: int) -> list[int]:
+    """Split ``total`` replicas over ``nodes`` as evenly as possible, earlier nodes first."""
+    base, extra = divmod(total, nodes)
+    return [base + (i < extra) for i in range(nodes)]

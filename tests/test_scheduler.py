@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from orchestrator.db import session_scope
 from orchestrator.models import Job, QueryObject, Schedule, Vendor
-from orchestrator.scheduler import enqueue_for_schedule
+from orchestrator.scheduler import CrontabTrigger, enqueue_for_schedule
 
 VENDOR_CONFIG = {
     "metadata": {"name": "eBay US"},
@@ -55,3 +58,17 @@ def test_enqueue_for_schedule_enqueues_and_records_job(settings, fake_redis):
         schedule = db.get(Schedule, 1)
         assert schedule.last_run_at is not None
         assert schedule.next_run_at is not None
+
+
+@pytest.mark.parametrize(("cron", "days"), [
+    ("0 9 * * 1", {"Mon"}), ("0 9 * * 0", {"Sun"}), ("0 9 * * 1-5", {"Mon", "Tue", "Wed", "Thu", "Fri"}),
+])
+def test_weekday_numbers_mean_what_cron_means(cron, days):
+    """1 is Monday. APScheduler's own crontab parser would run these a day late."""
+    trigger, at, seen = CrontabTrigger(cron), None, set()
+    now = datetime(2026, 12, 29, tzinfo=timezone.utc)
+    for _ in range(7):
+        at = trigger.get_next_fire_time(at, now)
+        seen.add(at.strftime("%a"))
+        now = at + timedelta(seconds=1)
+    assert seen == days

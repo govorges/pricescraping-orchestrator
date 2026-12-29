@@ -10,6 +10,9 @@
 services:
   redis:
     image: redis:7-alpine
+    command: redis-server --appendonly yes   # queued runs survive a restart
+    volumes:
+      - redis-data:/data
     ports: ["6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -47,12 +50,17 @@ services:
 
   worker:
     build: ../pricescraping-worker
+    init: true
+    stop_grace_period: 2m   # let the running job finish and report
     env_file: ../pricescraping-worker/.env
     environment:
       REDIS_URL: redis://redis:6379/0
       ORCHESTRATOR_BASE_URL: http://orchestrator:8000
-      ORCHESTRATOR_TOKEN: dev-token
+      ORCHESTRATOR_TOKEN: ${INGEST_TOKEN:-dev-token}   # compose reads .env, so both sides match
       INGEST_PATH: /api/v1/ingest/scrape-results
     depends_on:
       redis:
         condition: service_healthy
+
+volumes:
+  redis-data:

@@ -10,10 +10,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orchestrator.models import PriceObservation, TrackedListing
-from orchestrator.ui.views import _annotate_activity, _run_times_by_vendor
+from orchestrator.ui.listing_query import with_activity
 
 VENDOR = "usa_ebay"
 QID = "gpu-rtx-5090"
+
+
+def _judge(db, tracked) -> None:
+    stmt, active = with_activity(TrackedListing.id)
+    tracked.active = bool(db.execute(stmt.with_only_columns(active).where(TrackedListing.id == tracked.id)).scalar_one())
 
 
 def _obs(db, *, observed_at, status, job_id):
@@ -46,11 +51,9 @@ def test_error_run_does_not_mark_listing_ended(db_session):
     _obs(db_session, observed_at=now, status="error", job_id="j1")  # e.g. ChallengePage
     db_session.flush()
 
-    runs = _run_times_by_vendor(db_session, QID)
-    _annotate_activity([tracked], runs)
+    _judge(db_session, tracked)
 
     assert tracked.active is True
-    assert tracked.runs_missed == 0
 
 
 def test_multiple_error_runs_still_dont_mark_it_ended(db_session):
@@ -64,8 +67,7 @@ def test_multiple_error_runs_still_dont_mark_it_ended(db_session):
         _obs(db_session, observed_at=now - timedelta(days=delta), status="error", job_id=f"e{i}")
     db_session.flush()
 
-    runs = _run_times_by_vendor(db_session, QID)
-    _annotate_activity([tracked], runs)
+    _judge(db_session, tracked)
 
     assert tracked.active is True
 
@@ -80,11 +82,9 @@ def test_one_clean_miss_is_not_enough_to_mark_it_ended(db_session):
     _obs(db_session, observed_at=now, status="ok", job_id="j1")  # ran clean, listing wasn't in it
     db_session.flush()
 
-    runs = _run_times_by_vendor(db_session, QID)
-    _annotate_activity([tracked], runs)
+    _judge(db_session, tracked)
 
     assert tracked.active is True
-    assert tracked.runs_missed == 1
 
 
 def test_two_clean_runs_without_the_listing_mark_it_ended(db_session):
@@ -98,11 +98,9 @@ def test_two_clean_runs_without_the_listing_mark_it_ended(db_session):
     _obs(db_session, observed_at=now, status="ok", job_id="j2")
     db_session.flush()
 
-    runs = _run_times_by_vendor(db_session, QID)
-    _annotate_activity([tracked], runs)
+    _judge(db_session, tracked)
 
     assert tracked.active is False
-    assert tracked.runs_missed == 2
 
 
 def test_partial_run_is_still_a_trustworthy_run(db_session):
@@ -117,7 +115,6 @@ def test_partial_run_is_still_a_trustworthy_run(db_session):
     _obs(db_session, observed_at=now, status="partial", job_id="j2")
     db_session.flush()
 
-    runs = _run_times_by_vendor(db_session, QID)
-    _annotate_activity([tracked], runs)
+    _judge(db_session, tracked)
 
     assert tracked.active is False

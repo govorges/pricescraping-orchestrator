@@ -10,8 +10,8 @@ dashboard to watch the whole thing.
 ┌───────────────────────────── orchestrator (this repo) ─────────────────────────────┐
 │  Flask app          Scheduler (APScheduler)         Provisioner                     │
 │  ├─ dashboard UI    ├─ cron → build_job → XADD      ├─ LocalProvider  (Docker SDK)  │
-│  ├─ CRUD API        └─ reconcile: nodes / DLQ /     └─ SaladProvider  (REST API)    │
-│  └─ ingest API         autoscale                                                    │
+│  ├─ CRUD API        └─ reconcile: nodes / runs /    ├─ PortainerProvider (REST)    │
+│  └─ ingest API         autoscale                    └─ SaladProvider  (REST API)    │
 └───────┬───────────────────────┬───────────────────────────────┬────────────────────┘
         │ XADD scrape.jobs      │ provision / scale             │ POST results
         ▼                       ▼                               ▲
@@ -23,8 +23,8 @@ dashboard to watch the whole thing.
 ```
 
 **In scope here:** result ingest + persistence, vendor / query-object / schedule
-management, the cron scheduler, node provisioning (SaladCloud + local Docker),
-queue-driven autoscaling, and the dashboard.
+management, the cron scheduler, node provisioning (local Docker, Portainer,
+SaladCloud), queue-driven autoscaling, price alerts, and the dashboard.
 
 **Out of scope (other repos):** the browser automation and selector engine
 (`pricescraping-worker`), the auth server issuing worker tokens, proxy support.
@@ -96,7 +96,7 @@ Authorization: Bearer {INGEST_TOKEN}       # must equal the worker's ORCHESTRATO
 Idempotency-Key: {job_id}
 ```
 
-Body is the worker's `ScrapeResult.to_payload()`. Response `202 {"accepted": true}`.
+Body is the worker's `ScrapeResult.to_payload()`, including the listings it dropped and why. Response `202 {"accepted": true}`.
 The handler ([`orchestrator/api/ingest.py`](orchestrator/api/ingest.py)) upserts
 one `PriceObservation` keyed by `job_id`, replaces the job's `Listing` rows, and
 updates the `Job` row — idempotent on replay. `401` without a valid token, `422`
@@ -112,15 +112,15 @@ on a missing/invalid field.
 | `category` | scoped extra-exclude phrases + price guard rails shared by a group of query objects |
 | `query_object` | panel-managed Include/Exclude filter spec, optionally tagged with a `category` |
 | `schedule` | `vendor` × `query_object` × cron × options |
-| `job` | one enqueued job: `queued` → `ok`/`partial`/`error`/`dead`/`canceled` |
-| `price_observation` | daily price bucket — mirrors the worker README's `price_observation`; promoted to a TimescaleDB hypertable on PostgreSQL |
+| `job` | one enqueued job: `queued` → `running` → `ok`/`partial`/`error`/`dead`/`canceled` |
+| `price_observation` | daily price bucket |
 | `listing` | per-job listing detail, tagged `listing_type` (`auction`/`buy_now`/`unknown`) and linked to its `tracked_listing` |
 | `tracked_listing` | one real-world item, identified across scrapes by its canonicalised URL |
 | `listing_price_point` | one price-over-time sample for a `tracked_listing` (one per job that reported it) |
 | `node` | a provisioned unit of worker capacity (local containers or a Salad container group) |
 
 `DATABASE_URL` drives everything: `sqlite:///./_local/orchestrator.db` locally,
-`postgresql+psycopg://…` (TimescaleDB) in production. Migrations live in
+`postgresql+psycopg://…` in production (`pip install ".[postgres]"`; the image has it). Migrations live in
 [`migrations/`](migrations/) (`alembic upgrade head`).
 
 ---
@@ -169,6 +169,25 @@ history.
 
 ---
 
+## Alerts  ([`orchestrator/alerts.py`](orchestrator/alerts.py))
+
+Set `ALERT_WEBHOOK_URL` to a Slack, Discord or Mattermost webhook, or your own endpoint, to hear about:
+
+* a **target price** being met. Set one on a product's Settings tab; you are told once when a
+  buy-it-now listing comes down to it or first appears at or below it. Auctions, and prices the
+  outlier rule finds implausible, don't count;
+* any other new anomaly of at least `ALERT_MIN_SEVERITY` that is waiting for review;
+* runs that failed for good.
+
+## Access  ([`orchestrator/security.py`](orchestrator/security.py))
+
+The panel can start containers and delete data, so set `PANEL_PASSWORD` unless the port is only
+reachable by you. It protects everything except `/healthz` and the ingest endpoint, which has its own
+token (`INGEST_TOKEN`; change the default). It is HTTP Basic auth, so put TLS in front of it on an
+untrusted network. Form posts from other websites are refused either way.
+
+---
+
 ## Scheduler  ([`orchestrator/scheduler.py`](orchestrator/scheduler.py))
 
 Started in-process with `--scheduler` (**run exactly one** such process).
@@ -176,11 +195,18 @@ Started in-process with `--scheduler` (**run exactly one** such process).
 * **cron tick** — one APScheduler `CronTrigger` per enabled `Schedule`; on fire it
   calls `enqueue_for_schedule` → `build_job` → `XADD` → insert a `queued` `Job`.
   "Run now" in the panel calls the same function.
-* **reconcile loop** — every `RECONCILE_INTERVAL_S`: refresh `node` rows from the
-  provisioner, sweep the dead-letter stream (mark those `Job`s `dead`), and — when
-  `AUTOSCALE_ENABLED` — resize the first node to
-  `ceil((queue_depth + pending) / AUTOSCALE_PER_REPLICA_TARGET)` clamped to
-  `[AUTOSCALE_MIN_REPLICAS, AUTOSCALE_MAX_REPLICAS]`.
+  A tick is skipped while that product's previous run at the vendor is still open, or the
+  vendor is disabled, so an outage never leaves a backlog of stale scrapes.
+* **reconcile loop** — every `RECONCILE_INTERVAL_S`:
+  * runs: `running` once a worker holds the message; `dead` when a worker gave up on it (with the
+    reason) or when the message vanished from Redis without a result (`LostMessage`);
+  * nodes: refresh `node` rows from the provisioner;
+  * autoscale, when `AUTOSCALE_ENABLED`: want `ceil(open jobs / AUTOSCALE_PER_REPLICA_TARGET)`
+    replicas within `[AUTOSCALE_MIN_REPLICAS, AUTOSCALE_MAX_REPLICAS]`, spread evenly over all
+    nodes. Local and Portainer nodes keep at least one replica, since the containers are the only
+    record of the node.
+* **retention** — with `RETENTION_DAYS` set, old runs are deleted nightly. Tracked listings and
+  their price history are kept.
 
 Schedule CRUD re-syncs the live scheduler automatically.
 
@@ -188,13 +214,23 @@ Schedule CRUD re-syncs the live scheduler automatically.
 
 ## Node provisioning  ([`orchestrator/provisioning/`](orchestrator/provisioning/))
 
-`Provisioner` interface (`create_node` / `list_nodes` / `get_node` / `scale` /
-`delete_node`), selected by `PROVIDER`:
+`Provisioner` interface (`create_node` / `list_nodes` / `scale` / `delete_node`), selected by `PROVIDER`:
 
 * **`local`** — `LocalProvider`, Docker SDK. Runs `WORKER_IMAGE` containers
   labelled `orchestrator.node_id=<id>`; scaling a node = making that many
   containers exist. Needs a reachable Docker daemon; falls back to the default
   bridge network if `WORKER_NETWORK` doesn't exist.
+* **`portainer`** — `PortainerProvider`. Worker containers on the Docker hosts a Portainer server
+  manages, e.g. a rack of SOQuartz modules, with one API key instead of a Docker socket per host.
+  Set `PORTAINER_URL` and `PORTAINER_API_KEY`; the token should belong to a non-admin user who can
+  only reach the machines meant for workers. A node lives on one machine: pick it when
+  provisioning, or let the least busy one be used. `WORKER_IMAGE` must be on that machine or
+  pullable by it, and `WORKER_ENV_REDIS_URL` / `WORKER_ENV_ORCHESTRATOR_BASE_URL` must be
+  addresses it can reach. One machine being offline doesn't affect the others.
+  To use the published worker image, set `WORKER_IMAGE=ghcr.io/govorges/pricescraping-worker:<version>`.
+  It is private, so add a login in Portainer under **Registries → Add registry → Custom registry**: URL
+  `ghcr.io`, your GitHub user name, and a personal access token (classic) with only `read:packages`. If the
+  API key belongs to a non-admin user, also give that user access to the registry on each environment.
 * **`salad`** — `SaladProvider`, SaladCloud REST API
   (`https://api.salad.com/api/public`, `Salad-Api-Key` header). A node is a
   container group under `SALAD_ORG` / `SALAD_PROJECT`; `scale` PATCHes `replicas`.
@@ -221,6 +257,10 @@ each vendor compared only with its own history. Rules are tuned on `/anomalies/r
 Runs from before the checks existed can be checked once with
 `python scripts/backfill_anomalies.py` (after `alembic upgrade head`).
 
+Keyboard: `Ctrl K` jumps to any product, vendor or page; `/` focuses the page's filter; on Anomalies,
+`J` / `K` move through the list and `E` dismisses. Fonts are bundled: Ubuntu (Ubuntu Font Licence) and
+JetBrains Mono (SIL Open Font License).
+
 **JSON API (`/api/v1`):**
 
 | method + path | |
@@ -231,11 +271,15 @@ Runs from before the checks existed can be checked once with
 | `GET/POST /query-objects`, `GET/PATCH/DELETE /query-objects/<id>` | query-object CRUD (`category_id`, `effective_exclude`, `effective_*_value`) |
 | `GET/POST /schedules`, `GET/PATCH/DELETE /schedules/<id>`, `POST /schedules/<id>/run` | schedule CRUD + trigger |
 | `GET /jobs`, `GET /jobs/<id>`, `GET /observations` | job history + price series |
-| `POST /jobs/<id>/cancel`, `POST /queue/purge` | pull job(s) off the stream |
+| `POST /jobs/<id>/cancel`, `POST /jobs/<id>/rerun`, `POST /queue/purge` | pull job(s) off the stream, or run one again |
 | `GET /listings`, `POST /listings/<id>/hide`\|`/unhide`, `DELETE /listings/<id>` | per-job listing curation |
 | `GET /tracked-listings`, `GET /tracked-listings/<id>` | tracked-listing list + price history |
 | `GET /nodes`, `POST /nodes`, `POST /nodes/<id>/scale`, `DELETE /nodes/<id>` | node lifecycle |
-| `GET /stats`, `GET /deadletter`, `GET /cron/preview` | dashboard summary + cron helper |
+| `GET /stats`, `GET /cron/preview` | dashboard summary + cron helper |
+| `GET/DELETE /deadletter`, `POST /deadletter/<id>/retry` | see, clear or retry runs a worker gave up on |
+
+`GET /metrics` serves Prometheus metrics: queue, runs by status, time since each vendor last
+returned data, node replicas, open anomalies.
 
 ---
 
@@ -245,13 +289,17 @@ See [`.env.example`](.env.example). Key ones:
 
 | var | default | note |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./_local/orchestrator.db` | SQLite local, Postgres/Timescale prod |
+| `DATABASE_URL` | `sqlite:///./_local/orchestrator.db` | SQLite local, PostgreSQL in production |
 | `REDIS_URL` / `JOB_STREAM` / `CONSUMER_GROUP` | `redis://localhost:6379/0` / `scrape.jobs` / `workers` | must match the worker |
 | `DEADLETTER_STREAM` | `scrape.jobs.deadletter` | swept by the reconcile loop |
 | `INGEST_TOKEN` / `INGEST_PATH` | `dev-token` / `/api/v1/ingest/scrape-results` | must match the worker's `ORCHESTRATOR_TOKEN` / `INGEST_PATH` |
 | `SCHEDULER_ENABLED` / `RECONCILE_INTERVAL_S` | `true` / `30` | scheduler + reconcile cadence |
 | `AUTOSCALE_ENABLED` … `AUTOSCALE_MAX_REPLICAS` | `false` / `10` / `0` / `10` | queue-driven autoscale |
-| `PROVIDER` | `local` | `local` \| `salad` |
+| `RETENTION_DAYS` | `0` | delete runs older than this nightly; `0` keeps them |
+| `PROVIDER` | `local` | `local` \| `portainer` \| `salad` |
+| `PORTAINER_URL` / `PORTAINER_API_KEY` / `PORTAINER_ENVIRONMENTS` / `PORTAINER_VERIFY_TLS` | — / — / all / `true` | Portainer provider |
+| `ALERT_WEBHOOK_URL` / `ALERT_MIN_SEVERITY` / `PUBLIC_URL` | — / `high` / — | see Alerts |
+| `PANEL_USERNAME` / `PANEL_PASSWORD` | `admin` / — | see Access |
 | `WORKER_IMAGE` / `WORKER_NETWORK` | `pricescraping-worker:latest` / `pricescraping_default` | local provider |
 | `WORKER_ENV_REDIS_URL` / `WORKER_ENV_ORCHESTRATOR_BASE_URL` | — | base env handed to every worker node |
 | `SALAD_BASE_URL` / `SALAD_API_KEY` / `SALAD_ORG` / `SALAD_PROJECT` / `SALAD_CONTAINER_GROUP_PREFIX` | — | SaladCloud provider |
@@ -266,17 +314,19 @@ orchestrator/
   __init__.py        app factory        settings.py  db.py  logging.py
   schemas.py         worker wire contract (Job / ScrapeResultIn)
   queue.py           XADD + stream/DLQ observability + delete_message / purge_queue
+  runs.py            start / cancel / rerun / retry a run, reconcile runs with the queue
+  alerts.py          webhook alerts       security.py  panel password + same-origin check
   jobs.py            build_job(): Vendor + QueryObject -> job payload snapshot
   scheduler.py       APScheduler cron ticks + reconcile / autoscale loop
-  autoscale.py       desired_replicas() (pure)
+  autoscale.py       desired_replicas(), spread() (pure)
   classify.py        classify_listing_type(): auction / buy_now / unknown (pure)
   urlnorm.py         canonical_url(): strip session/tracking query args (pure)
-  timeutil.py        iso_utc(): stamp UTC back on a SQLite-naive datetime
-  provisioning/      base (interface) · local (Docker SDK) · salad (REST)
+  timeutil.py        as_utc() / iso_utc(): stamp UTC back on SQLite-naive datetimes
+  provisioning/      base (interface) · local (Docker SDK) · portainer · salad (REST) · sync (node rows)
   api/               ingest · vendors · categories · queries · schedules · jobs ·
-                     listings · tracked · nodes · stats
+                     listings · tracked · nodes · stats · metrics
   ui/                views.py + Jinja templates + vendored htmx / uPlot
-migrations/          Alembic (0001_initial · 0002_listing_hidden · 0003_categories_and_tracking)
+migrations/          Alembic
 config/              seed.example.json
 scripts/             seed_db.py · mock_worker.py
 tests/               offline unit + contract tests

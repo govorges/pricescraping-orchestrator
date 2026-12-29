@@ -29,7 +29,7 @@ class _Containers:
     def __init__(self):
         self._list: list[_Container] = []
 
-    def run(self, image, *, detach, name, environment, network, labels, restart_policy):  # noqa: ARG002
+    def run(self, image, *, detach, name, environment, network, labels, restart_policy, init):  # noqa: ARG002
         c = _Container(name, dict(labels), image, environment=dict(environment or {}))
         c._store = self._list
         self._list.append(c)
@@ -96,7 +96,7 @@ def test_delete_node(provider):
 def test_unknown_node_raises(provider):
     """Looking up a node id that was never created raises rather than returning a blank/default node."""
     with pytest.raises(ProvisioningError):
-        provider.get_node("missing")
+        provider.delete_node("missing")
 
 
 def test_worker_containers_get_node_name_env(provider):

@@ -10,6 +10,7 @@ def register_api(app: Flask) -> None:
     from orchestrator.api.ingest import bp as ingest_bp
     from orchestrator.api.jobs import bp as jobs_bp
     from orchestrator.api.listings import bp as listings_bp
+    from orchestrator.api.metrics import bp as metrics_bp
     from orchestrator.api.nodes import bp as nodes_bp
     from orchestrator.api.queries import bp as queries_bp
     from orchestrator.api.schedules import bp as schedules_bp
@@ -28,5 +29,6 @@ def register_api(app: Flask) -> None:
         tracked_bp,
         nodes_bp,
         stats_bp,
+        metrics_bp,
     ):
         app.register_blueprint(bp)

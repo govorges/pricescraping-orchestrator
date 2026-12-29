@@ -2,9 +2,7 @@
 
 The ``Vendor`` / ``QueryObject`` rows are the panel-managed source of truth that
 the scheduler resolves into the *embedded snapshots* a worker job carries
-(see ``pricescraping-worker/config/job.example.json``). ``PriceObservation``
-mirrors the ``price_observation`` table proposed in the worker README so a
-production TimescaleDB can host it unchanged.
+(see ``pricescraping-worker/config/job.example.json``).
 """
 
 from __future__ import annotations
@@ -45,6 +43,14 @@ class Vendor(Base):
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
 
+    # Deleted by the ORM for the same reason as QueryObject.schedules
+    schedules: Mapped[list[Schedule]] = relationship(
+        back_populates="vendor", cascade="all, delete-orphan"
+    )
+    category_schedules: Mapped[list[CategorySchedule]] = relationship(
+        back_populates="vendor", cascade="all, delete-orphan"
+    )
+
     def snapshot(self) -> dict:
         """The ``vendor`` block for a job payload."""
         return {"identifier": self.identifier, **(self.config or {})}
@@ -72,6 +78,9 @@ class Category(Base):
     )
 
     queries: Mapped[list[QueryObject]] = relationship(back_populates="category")
+    schedules: Mapped[list[CategorySchedule]] = relationship(
+        back_populates="category", cascade="all, delete-orphan"
+    )
 
 
 class QueryObject(Base):
@@ -88,6 +97,8 @@ class QueryObject(Base):
     # When on, each job's MinimumValue/MaximumValue follow that vendor's recent
     # median price instead of the fixed values above -- see orchestrator.bands.
     dynamic_band: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Raise an alert when a listing is newly at or below this price
+    target_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     category_id: Mapped[str | None] = mapped_column(
         ForeignKey("category.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -164,7 +175,7 @@ class Schedule(Base):
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
 
-    vendor: Mapped[Vendor] = relationship(lazy="joined")
+    vendor: Mapped[Vendor] = relationship(back_populates="schedules", lazy="joined")
     query_object: Mapped[QueryObject] = relationship(back_populates="schedules", lazy="joined")
 
 
@@ -192,8 +203,8 @@ class CategorySchedule(Base):
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
 
-    category: Mapped[Category] = relationship(lazy="joined")
-    vendor: Mapped[Vendor | None] = relationship(lazy="joined")
+    category: Mapped[Category] = relationship(back_populates="schedules", lazy="joined")
+    vendor: Mapped[Vendor | None] = relationship(back_populates="category_schedules", lazy="joined")
 
 
 class Job(Base):
@@ -358,7 +369,7 @@ class Anomaly(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     dedupe_key: Mapped[str] = mapped_column(String(256), unique=True)
-    kind: Mapped[str] = mapped_column(String(16), index=True)  # outlier | move | cut | health
+    kind: Mapped[str] = mapped_column(String(16), index=True)  # outlier | move | cut | health | target
     severity: Mapped[str] = mapped_column(String(8), index=True)  # high | med | low
     status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open | reviewed
     resolution: Mapped[str] = mapped_column(String(128), default="")

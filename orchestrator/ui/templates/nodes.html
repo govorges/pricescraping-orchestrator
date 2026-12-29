@@ -9,18 +9,21 @@
 
 {% block body %}
 <p class="envline">
-  Every replica joins consumer group <span class="kv"><b>{{ settings.consumer_group }}</b></span>
-  on <span class="kv"><b>{{ settings.job_stream }}</b></span>
-  and reports to <span class="kv">ORCHESTRATOR_BASE_URL <b>{{ settings.worker_env_orchestrator_base_url }}</b></span>
+  Workers take runs from <span class="kv"><b>{{ settings.job_stream }}</b></span> and report to
+  <span class="kv"><b>{{ settings.worker_env_orchestrator_base_url }}</b></span>
 </p>
 
-<div class="eyebrow">Capacity <span class="count">· {{ nodes | length }} node(s)</span></div>
+{% if problem %}<div class="note warn" style="margin-bottom:16px"><b>Worker nodes can't be managed right now.</b> {{ problem }}</div>{% endif %}
+
 {% include "partials/node_cards.html" %}
 
 <div class="note {{ 'warn' if settings.provider == 'salad' }}">
   {% if settings.provider == 'salad' %}
     On SaladCloud each running replica is billed until you scale it back down — a node left at N replicas costs
     N × the instance rate per hour. Scale to 0 or delete when idle.
+  {% elif settings.provider == 'portainer' %}
+    Each node is a group of worker containers on one machine that Portainer manages (restart policy
+    <span class="mono">unless-stopped</span>). The address above must be reachable from that machine, and so must Redis.
   {% else %}
     Locally each replica is a Docker container using this machine's CPU/RAM (restart policy
     <span class="mono">unless-stopped</span>) until you scale down or delete the node.
@@ -45,14 +48,23 @@
     <div class="slideover-body">
       <div class="field"><label>Name <span class="opt">— optional, auto if blank</span></label>
         <input name="name" placeholder="(auto)"></div>
+      {% if targets %}
+      <div class="field"><label for="node-target">Machine</label>
+        <select name="target" id="node-target">
+          <option value="">Least busy</option>
+          {% for t in targets %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+        </select></div>
+      {% endif %}
       <div class="field"><label>Image</label>
         <input name="image" value="{{ settings.worker_image }}" class="mono"></div>
       <div class="field"><label>Replicas</label>
         <input name="replicas" type="number" min="0" value="1">
         <span class="help">Each replica is one more consumer draining the queue.</span></div>
+      {% if settings.provider != 'local' %}
+      <div class="field"><label>CPU (vCPU)</label><input name="cpu" type="number" min="1" placeholder="{{ '1' if settings.provider == 'salad' else 'no limit' }}"></div>
+      <div class="field"><label>Memory (MB)</label><input name="memory_mb" type="number" min="512" placeholder="{{ '2048' if settings.provider == 'salad' else 'no limit' }}"></div>
+      {% endif %}
       {% if settings.provider == 'salad' %}
-      <div class="field"><label>CPU (vCPU)</label><input name="cpu" type="number" min="1" placeholder="1"></div>
-      <div class="field"><label>Memory (MB)</label><input name="memory_mb" type="number" placeholder="2048"></div>
       <div class="field"><label>GPU class <span class="opt">— optional</span></label><input name="gpu_class" placeholder="(none)"></div>
       {% endif %}
       <div class="preview">
