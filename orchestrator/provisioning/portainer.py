@@ -191,7 +191,8 @@ class PortainerProvider(Provisioner):
         return {"X-Registry-Auth": base64.b64encode(json.dumps({"registryId": best["id"]}).encode()).decode()}
 
     def _remove(self, env_id: int, container_id: str) -> None:
-        self._docker(env_id, "DELETE", f"/containers/{container_id}", params={"force": "true"})
+        # "v" takes the worker's anonymous spool volume along; nothing would ever use it again
+        self._docker(env_id, "DELETE", f"/containers/{container_id}", params={"force": "true", "v": "true"})
 
     # ---- Provisioner API ----
 

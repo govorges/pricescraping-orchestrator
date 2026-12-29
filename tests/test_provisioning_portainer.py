@@ -66,6 +66,7 @@ class FakePortainer:
             return httpx.Response(200, headers=stream, text='{"status":"Pulling"}\r\n{"status":"Downloaded"}\r\n')
         cid, action = re.fullmatch(r"/containers/(\w+)(/\w+)?", rest).groups()
         if req.method == "DELETE":
+            assert q["v"] == "true"  # else every removed worker leaves a volume behind
             del mine[cid]
             return httpx.Response(204)
         if action == "/start":
