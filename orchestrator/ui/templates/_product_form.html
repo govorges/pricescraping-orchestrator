@@ -2,23 +2,11 @@
 {# The query object ("product") form fields, shared by the New product
    slide-over on the list page and the product's Settings tab. #}
 
-{% macro band_pct(v, smax) %}{{ ((v / smax * 100) if smax else 0) | round(1) }}{% endmacro %}
-
 {% macro product_fields(q, categories, s) %}
 {% set edit = q is not none %}
-{% set smax = ([ (q.maximum_value if edit and q.maximum_value is not none else 0),
-                 ((s.mean_max if s else 0) or 0) * 1.35,
-                 ((q.minimum_value if edit else 0) or 0) * 2, 1000 ] | max) | round(-2, 'ceil') | int %}
-      {% if not edit %}
-      <div class="field">
-        <label>ID <span class="opt">— permanent key</span></label>
-        <input name="id" required pattern="[a-zA-Z0-9_.:@+~-]+" placeholder="gpu-rtx-5090" autofocus>
-      </div>
-      {% endif %}
-
       <div class="field">
         <label>Search phrase</label>
-        <input name="content" value="{{ q.content if edit else '' }}" placeholder="RTX 5090">
+        <input name="content" required value="{{ q.content if edit else '' }}" placeholder="RTX 5090" {{ 'autofocus' if not edit }}>
         <span class="help">Sent to each vendor, and required in every kept listing title.</span>
       </div>
 
@@ -60,34 +48,21 @@
       </div>
 
       <div class="field">
-        <label>{{ 'Fixed price band' if edit and q.dynamic_band else 'Price band' }}</label>
-        <div class="band" data-scale-max="{{ smax }}"
-             data-min="{{ q.minimum_value or 0 if edit else 0 }}"
-             data-max="{{ (q.maximum_value if q.maximum_value is not none else '') if edit else '' }}">
-          <div class="band-track">
-            <div class="rail"></div>
-            {% if s and s.low_min is not none and s.mean_max is not none %}
-            <div class="band-observed" style="left:{{ band_pct(s.low_min, smax) }}%;right:{{ 100 - (band_pct(s.mean_max, smax) | float) }}%"></div>
-            {% endif %}
-            <div class="band-range"></div>
-            <button class="band-handle" type="button" data-role="min" aria-label="Minimum price"></button>
-            <button class="band-handle" type="button" data-role="max" aria-label="Maximum price"></button>
-          </div>
-          <div class="band-scale"><span>$0</span><span>${{ '{:,}'.format((smax // 2)) }}</span><span>${{ '{:,}'.format(smax) }}</span></div>
-          <div class="band-out">
-            <span class="v"><small>min </small><output data-out="min"></output></span>
-            <span class="v"><small>max </small><output data-out="max"></output></span>
-          </div>
-          <input type="hidden" name="minimum_value" data-field="min" value="{{ q.minimum_value or 0 if edit else 0 }}">
-          <input type="hidden" name="maximum_value" data-field="max" value="{{ (q.maximum_value if q.maximum_value is not none else '') if edit else '' }}">
-          {% if s and s.low_min is not none %}<span class="help">Shaded band = observed {{ s.low_min | money }}–{{ s.mean_max | money }} across {{ s.observations }} runs.</span>{% endif %}
+        <label for="min-{{ q.id if edit else 'new' }}">{{ 'Fixed price band' if edit and q.dynamic_band else 'Price band' }} <span class="opt">— listings outside it are dropped</span></label>
+        <div class="pair">
+          <input id="min-{{ q.id if edit else 'new' }}" name="minimum_value" type="number" min="0" step="any" inputmode="decimal" aria-label="Minimum price"
+                 value="{{ '%.10g' | format(q.minimum_value) if edit and q.minimum_value else '' }}" placeholder="no minimum">
+          <span class="muted">to</span>
+          <input name="maximum_value" type="number" min="0" step="any" inputmode="decimal" aria-label="Maximum price"
+                 value="{{ '%.10g' | format(q.maximum_value) if edit and q.maximum_value is not none else '' }}" placeholder="no maximum">
         </div>
+        {% if s and s.low_min is not none %}<span class="help">Seen so far: {{ s.low_min | money }} to {{ s.mean_max | money }}, across {{ s.observations }} runs.</span>{% endif %}
       </div>
 
       <div class="field">
         <label for="target-{{ q.id if edit else 'new' }}">Target price <span class="opt">— optional</span></label>
         <input id="target-{{ q.id if edit else 'new' }}" name="target_price" type="number" min="0" step="0.01"
-               value="{{ '%g' | format(q.target_price) if edit and q.target_price else '' }}" placeholder="none">
+               value="{{ '%.10g' | format(q.target_price) if edit and q.target_price else '' }}" placeholder="none">
         <span class="help">Flags a buy-it-now listing when it is first seen at or below this price.</span>
       </div>
 
@@ -96,10 +71,22 @@
         <select name="category_id">
           <option value="">— none —</option>
           {% for c in categories %}
-          <option value="{{ c.id }}" {{ 'selected' if edit and q.category_id == c.id }}>{{ c.name or c.id }}</option>
+          <option value="{{ c.id }}" {{ 'selected' if (edit and q.category_id == c.id) or (not edit and categories | length == 1) }}>{{ c.name or c.id }}</option>
           {% endfor %}
         </select>
       </div>
+
+      {% if not edit %}
+      <div class="field">
+        <label for="new-every">Check its price</label>
+        <select name="every" id="new-every">
+          <option value="day">Once a day</option>
+          <option value="6h">Every 6 hours</option>
+          <option value="">Not on its own schedule</option>
+        </select>
+        <span class="help">At every vendor that is on. A schedule on its category covers it too.</span>
+      </div>
+      {% endif %}
 
       {% if edit %}
       {% set lo, hi = q.effective_band() %}

@@ -258,55 +258,6 @@
     if (e.key === "Escape") closeSlideover();
   });
 
-  /* ---------- price-band control ---------- */
-  document.querySelectorAll(".band").forEach(function (band) {
-    var track = band.querySelector(".band-track");
-    var minH = band.querySelector('.band-handle[data-role="min"]');
-    var maxH = band.querySelector('.band-handle[data-role="max"]');
-    var rangeEl = band.querySelector(".band-range");
-    var minOut = band.querySelector('[data-out="min"]');
-    var maxOut = band.querySelector('[data-out="max"]');
-    var minInput = band.querySelector('input[data-field="min"]');
-    var maxInput = band.querySelector('input[data-field="max"]');
-    var scaleMax = parseFloat(band.dataset.scaleMax) || 5000;
-    var step = parseFloat(band.dataset.step) || 10;
-    var state = {
-      min: clampPct(pctOf(parseFloat(band.dataset.min) || 0)),
-      max: clampPct(pctOf(band.dataset.max === "" || band.dataset.max == null ? scaleMax : parseFloat(band.dataset.max)))
-    };
-    function pctOf(v) { return v / scaleMax * 100; }
-    function valOf(pct) { return Math.round(pct / 100 * scaleMax / step) * step; }
-    function clampPct(p) { return Math.max(0, Math.min(100, p)); }
-    function render() {
-      minH.style.left = state.min + "%";
-      maxH.style.left = state.max + "%";
-      rangeEl.style.left = state.min + "%";
-      rangeEl.style.right = (100 - state.max) + "%";
-      var lo = valOf(state.min), hi = valOf(state.max);
-      if (minOut) minOut.textContent = "$" + lo.toLocaleString();
-      if (maxOut) maxOut.textContent = hi >= scaleMax ? "no cap" : "$" + hi.toLocaleString();
-      if (minInput) minInput.value = lo;
-      if (maxInput) maxInput.value = hi >= scaleMax ? "" : hi;
-    }
-    function drag(handle, key) {
-      handle.addEventListener("pointerdown", function (e) {
-        e.preventDefault();
-        handle.setPointerCapture(e.pointerId);
-        function move(ev) {
-          var r = track.getBoundingClientRect();
-          var pct = clampPct((ev.clientX - r.left) / r.width * 100);
-          if (key === "min") pct = Math.min(pct, state.max - 3);
-          else pct = Math.max(pct, state.min + 3);
-          state[key] = pct; render();
-        }
-        function up() { handle.removeEventListener("pointermove", move); handle.removeEventListener("pointerup", up); }
-        handle.addEventListener("pointermove", move);
-        handle.addEventListener("pointerup", up);
-      });
-    }
-    if (minH && maxH) { drag(minH, "min"); drag(maxH, "max"); render(); }
-  });
-
   /* ---------- chip editors (sync to a hidden textarea, newline-joined) ---------- */
   document.querySelectorAll("[data-chipeditor]").forEach(function (box) {
     var store = document.querySelector(box.dataset.chipeditor);

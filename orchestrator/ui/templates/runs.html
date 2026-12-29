@@ -2,46 +2,6 @@
 {% from "_macros.html" import job_table, sort_select, hint %}
 {% block title %}Runs{% endblock %}
 {% block body %}
-<p class="pagelead">
-  Each run is one scrape of one product at one vendor. Open a run to see what it found, what it
-  dropped and what changed since the run before it.
-</p>
-
-<details class="panel">
-  <summary>What the statuses mean</summary>
-  <dl class="statuslegend">
-    <div>
-      <dt><span class="badge queued">queued</span></dt>
-      <dd>Assembled and <code>XADD</code>-ed to the Redis stream. It stays here until a worker in the
-          <code>workers</code> consumer group picks it up, however long that takes. Its schedule skips further
-          ticks until then, so no backlog builds up. Use <em>Cancel</em> / <em>Purge queue</em> below.</dd>
-    </div>
-    <div>
-      <dt><span class="badge running">running</span></dt>
-      <dd>A worker has claimed it. Updated every {{ config['SETTINGS'].reconcile_interval_s }} seconds, so a quick run may go straight
-          from queued to finished.</dd>
-    </div>
-    <div>
-      <dt><span class="badge ok">ok</span> / <span class="badge partial">partial</span> / <span class="badge error">error</span></dt>
-      <dd>A worker finished the scrape and POSTed a result to the ingest endpoint. <code>partial</code> = some
-          data is missing (a broken field selector, or a later results page that failed); <code>error</code> = nothing
-          usable came back, e.g. the vendor blocked the scrape or its page no longer matches the selectors.</dd>
-    </div>
-    <div>
-      <dt><span class="badge dead">dead</span></dt>
-      <dd>A worker <b>gave up</b> on the job: its payload was malformed, or it exceeded <code>MAX_ATTEMPTS</code>
-          reclaim cycles (a worker kept claiming it and never delivered a result), so it was moved to the
-          <code>{{ config['SETTINGS'].deadletter_stream }}</code> stream, where you can retry it. Also set when a run vanishes from
-          the queue without a result (<code>LostMessage</code>), e.g. because Redis lost its data.
-          It is <b>not</b> set just because a job is slow or stuck queued.</dd>
-    </div>
-    <div>
-      <dt><span class="badge canceled">canceled</span></dt>
-      <dd>You removed it from the queue via <em>Cancel</em> or <em>Purge queue</em>.</dd>
-    </div>
-  </dl>
-</details>
-
 <div class="tabs">
   <a href="{{ url_for('ui.runs') }}" class="{{ 'active' if not args.get('status') }}">all</a>
   {% for s in ['queued', 'running', 'ok', 'partial', 'error', 'dead', 'canceled'] %}
@@ -83,22 +43,59 @@
   <label>Vendor
     <select name="vendor_id" onchange="this.form.submit()">
       <option value="">All vendors</option>
-      {% for v in vendors %}<option value="{{ v.identifier }}" {{ 'selected' if args.get('vendor_id') == v.identifier }}>{{ v.name or v.identifier }} ({{ v.identifier }})</option>{% endfor %}
+      {% for v in vendors %}<option value="{{ v.identifier }}" {{ 'selected' if args.get('vendor_id') == v.identifier }}>{{ v.name or v.identifier }} </option>{% endfor %}
     </select>
   </label>
   <label>Product
     <span class="search">
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg>
-      <input type="text" name="q" value="{{ args.get('q', '') }}" placeholder="e.g. RTX 5090" aria-label="Filter by product name">
+      <input type="text" data-page-search name="q" value="{{ args.get('q', '') }}" placeholder="e.g. RTX 5090" aria-label="Filter by product name">
     </span>
   </label>
   {{ sort_select(args.get('sort', ''), auto=True) }}
-  <button type="button" class="btn danger toolbar-end"
+  {% if counts.get('queued') %}<button type="button" class="btn danger toolbar-end"
           onclick="if (confirm('Purge every queued run from the stream and mark those runs canceled?\\n\\nRunning and finished runs are untouched.')) { document.getElementById('purge-form').submit(); }">
     Purge queue {{ hint("Removes every run no worker has picked up yet and marks it canceled. Use this to clear a backlog you enqueued by mistake or that no worker will ever process.") }}
-  </button>
+  </button>{% endif %}
 </form>
 <form id="purge-form" method="post" action="{{ url_for('ui.purge_queue_view') }}" hidden></form>
 
-<div class="scroll-y">{{ job_table(jobs, vmap, qmap) }}</div>
+{{ job_table(jobs, vmap, qmap) }}
+{% if jobs | length >= limit and limit < 500 %}<div class="pager"><span class="muted">Newest {{ limit }}</span><a class="btn ghost sm" href="{{ url_for('ui.runs', **dict(args, limit=[limit + 100, 500] | min)) }}">Show more</a></div>{% endif %}
+
+<details class="panel">
+  <summary>What the statuses mean</summary>
+  <dl class="statuslegend">
+    <div>
+      <dt><span class="badge queued">queued</span></dt>
+      <dd>Assembled and <code>XADD</code>-ed to the Redis stream. It stays here until a worker in the
+          <code>workers</code> consumer group picks it up, however long that takes. Its schedule skips further
+          ticks until then, so no backlog builds up. Use <em>Cancel</em> / <em>Purge queue</em> below.</dd>
+    </div>
+    <div>
+      <dt><span class="badge running">running</span></dt>
+      <dd>A worker has claimed it. Updated every {{ config['SETTINGS'].reconcile_interval_s }} seconds, so a quick run may go straight
+          from queued to finished.</dd>
+    </div>
+    <div>
+      <dt><span class="badge ok">ok</span> / <span class="badge partial">partial</span> / <span class="badge error">error</span></dt>
+      <dd>A worker finished the scrape and POSTed a result to the ingest endpoint. <code>partial</code> = some
+          data is missing (a broken field selector, or a later results page that failed); <code>error</code> = nothing
+          usable came back, e.g. the vendor blocked the scrape or its page no longer matches the selectors.</dd>
+    </div>
+    <div>
+      <dt><span class="badge dead">dead</span></dt>
+      <dd>A worker <b>gave up</b> on the job: its payload was malformed, or it exceeded <code>MAX_ATTEMPTS</code>
+          reclaim cycles (a worker kept claiming it and never delivered a result), so it was moved to the
+          <code>{{ config['SETTINGS'].deadletter_stream }}</code> stream, where you can retry it. Also set when a run vanishes from
+          the queue without a result (<code>LostMessage</code>), e.g. because Redis lost its data.
+          It is <b>not</b> set just because a job is slow or stuck queued.</dd>
+    </div>
+    <div>
+      <dt><span class="badge canceled">canceled</span></dt>
+      <dd>You removed it from the queue via <em>Cancel</em> or <em>Purge queue</em>.</dd>
+    </div>
+  </dl>
+</details>
+
 {% endblock %}

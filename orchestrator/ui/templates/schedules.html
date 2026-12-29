@@ -1,67 +1,62 @@
 {% extends "base.html" %}
-{% from "_macros.html" import hint, name_sub %}
+{% from "_macros.html" import hint %}
 {% block title %}Schedules{% endblock %}
 {% block body %}
-<h1>Schedules {{ hint("A recurring rule: on its cron schedule the orchestrator assembles a job from the vendor + query object and drops it on the queue. 'Run now' fires one immediately.") }}</h1>
-
 <table>
   <thead><tr>
-    <th>ID</th><th>Name</th><th>Vendor</th><th>Query object</th>
-    <th>Cron <span class="subid">UTC</span></th><th>Enabled</th>
-    <th>Last run</th><th>Next run</th><th></th>
+    <th>Product</th><th class="hide-s">Vendor</th>
+    <th>When <span class="subid">UTC</span></th><th class="hide-s">Next run</th><th class="hide-s">Last run</th><th>On</th><th></th>
   </tr></thead>
   <tbody>
   {% for s in schedules %}
-    <tr>
-      <td>{{ s.id }}</td>
-      <td>{{ s.name }}</td>
-      <td>{{ name_sub(s.vendor.name if s.vendor else None, s.vendor_id) }}</td>
-      <td>{{ name_sub(s.query_object.content if s.query_object else None, s.query_object_id) }}</td>
+    <tr class="mid{{ ' off' if not s.enabled }}">
+      <td><a class="ink" href="{{ url_for('products.overview', qid=s.query_object_id) }}"><b>{{ s.query_object.content or s.query_object_id }}</b></a><span class="only-s muted">{{ s.vendor.name or s.vendor_id }}</span></td>
+      <td class="hide-s">{{ s.vendor.name or s.vendor_id }}{% if not s.vendor.enabled %} <span class="badge canceled" title="The vendor is switched off, so this is skipped">vendor off</span>{% endif %}</td>
       <td>
-        <form class="inline" method="post" action="{{ url_for('ui.update_schedule', sid=s.id) }}">
-          <input class="mono" name="cron" value="{{ s.cron }}" required aria-label="Cron for schedule {{ s.id }}" size="12">
-          <button type="submit" class="btn ghost sm">Save</button>
-        </form>
+        <details class="cronedit"><summary title="Change when it runs">{{ s.cron | cron_words }}</summary>
+        <form method="post" action="{{ url_for('ui.update_schedule', sid=s.id) }}">
+          <input class="mono" name="cron" value="{{ s.cron }}" required aria-label="Cron expression" size="13">
+          <button type="submit" class="btn sm">Save</button>
+        </form></details>
       </td>
+      {% set next = s.cron | cron_next %}<td class="muted hide-s" title="{{ next.strftime('%b %d, %H:%M UTC') if next else '' }}">{{ next | reltime if s.enabled else 'paused' }}</td>
+      <td class="muted hide-s" title="{{ s.last_run_at.strftime('%b %d, %H:%M UTC') if s.last_run_at else '' }}">{{ s.last_run_at | reltime }}</td>
       <td>
         <form class="inline" method="post" action="{{ url_for('ui.update_schedule', sid=s.id) }}">
           <input type="hidden" name="enabled" value="{{ 0 if s.enabled else 1 }}">
-          <button type="submit" class="btn ghost sm">{{ 'Pause' if s.enabled else 'Resume' }}</button>
+          <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if s.enabled else 'false' }}" aria-label="Schedule on"><i></i></button>
         </form>
       </td>
-      <td class="muted">{{ s.last_run_at.strftime('%Y-%m-%d %H:%M') if s.last_run_at else '—' }}</td>
-      <td class="muted">{{ s.next_run_at.strftime('%Y-%m-%d %H:%M') if s.next_run_at else '—' }}</td>
-      <td>
+      <td><div class="rowact" style="justify-content:flex-end">
         <form class="inline" method="post" action="{{ url_for('ui.run_schedule', sid=s.id) }}">
           <button type="submit" class="btn ghost sm">Run now</button>
         </form>
         <form class="inline" method="post" action="{{ url_for('ui.delete_schedule', sid=s.id) }}"
               onsubmit="return confirm('Delete schedule {{ s.id }}?')">
-          <button class="btn danger sm" type="submit">Delete</button>
+          <button class="kebab danger" type="submit" aria-label="Delete schedule" title="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
         </form>
-      </td>
+      </div></td>
     </tr>
   {% else %}
-    <tr><td colspan="9" class="muted">no schedules yet</td></tr>
+    <tr><td colspan="7" class="muted">no schedules yet</td></tr>
   {% endfor %}
   </tbody>
 </table>
 
-<p class="muted">Cron fields fire only while a scheduler process is running (<span class="mono">python -m orchestrator --scheduler</span>).
-   "Run now" works regardless. A tick is skipped while the previous run is still open or the vendor is disabled.</p>
+<p class="muted">A schedule waits its turn while the product's previous run is still going, or its vendor is off.</p>
 
-<details class="panel">
+<details class="panel" id="schedule-new" {{ 'open' if preselect }}>
   <summary>Add schedule</summary>
   <form method="post" action="{{ url_for('ui.create_schedule') }}" style="margin-top:1rem">
     <div class="formgrid">
       <label>Name</label><input name="name" placeholder="ebay rtx-5090 hourly">
       <label>Vendor</label>
       <select name="vendor_id" required>
-        {% for v in vendors %}<option value="{{ v.identifier }}">{{ v.name or v.identifier }} ({{ v.identifier }})</option>{% endfor %}
+        {% for v in vendors %}<option value="{{ v.identifier }}">{{ v.name or v.identifier }} </option>{% endfor %}
       </select>
-      <label>Query object</label>
+      <label>Product</label>
       <select name="query_object_id" required>
-        {% for q in queries %}<option value="{{ q.id }}">{{ q.content or q.id }} ({{ q.id }})</option>{% endfor %}
+        {% for q in queries %}<option value="{{ q.id }}" {{ 'selected' if q.id == preselect }}>{{ q.content or q.id }}</option>{% endfor %}
       </select>
       <label>Cron {{ hint("Standard 5-field cron (min hour dom mon dow), evaluated in UTC.") }}</label>
       <div class="cronfield">
@@ -87,43 +82,41 @@
 
 <table>
   <thead><tr>
-    <th>ID</th><th>Name</th><th>Category</th><th>Vendor</th>
-    <th>Cron <span class="subid">UTC</span></th><th>Enabled</th>
-    <th>Last run</th><th>Next run</th><th></th>
+    <th>Category</th><th>Vendor</th>
+    <th>When <span class="subid">UTC</span></th><th class="hide-s">Next run</th><th class="hide-s">Last run</th><th>On</th><th></th>
   </tr></thead>
   <tbody>
   {% for cs in category_schedules %}
-    <tr>
-      <td>{{ cs.id }}</td>
-      <td>{{ cs.name }}</td>
-      <td>{{ name_sub(cs.category.name if cs.category else None, cs.category_id) }} <span class="muted">({{ cs.category.queries | length if cs.category else 0 }} queries)</span></td>
-      <td>{{ name_sub(cs.vendor.name, cs.vendor_id) if cs.vendor_id else 'all enabled vendors' }}</td>
+    <tr class="mid{{ ' off' if not cs.enabled }}">
+      <td><b class="ink">{{ cs.category.name or cs.category_id }}</b> <span class="muted">{{ cs.category.queries | length }} products</span></td>
+      <td>{{ cs.vendor.name or cs.vendor_id if cs.vendor_id else 'Every vendor that is on' }}</td>
       <td>
-        <form class="inline" method="post" action="{{ url_for('ui.update_category_schedule', sid=cs.id) }}">
-          <input class="mono" name="cron" value="{{ cs.cron }}" required aria-label="Cron for schedule {{ cs.id }}" size="12">
-          <button type="submit" class="btn ghost sm">Save</button>
-        </form>
+        <details class="cronedit"><summary title="Change when it runs">{{ cs.cron | cron_words }}</summary>
+        <form method="post" action="{{ url_for('ui.update_category_schedule', sid=cs.id) }}">
+          <input class="mono" name="cron" value="{{ cs.cron }}" required aria-label="Cron expression" size="13">
+          <button type="submit" class="btn sm">Save</button>
+        </form></details>
       </td>
+      {% set next = cs.cron | cron_next %}<td class="muted hide-s" title="{{ next.strftime('%b %d, %H:%M UTC') if next else '' }}">{{ next | reltime if cs.enabled else 'paused' }}</td>
+      <td class="muted hide-s" title="{{ cs.last_run_at.strftime('%b %d, %H:%M UTC') if cs.last_run_at else '' }}">{{ cs.last_run_at | reltime }}</td>
       <td>
         <form class="inline" method="post" action="{{ url_for('ui.update_category_schedule', sid=cs.id) }}">
           <input type="hidden" name="enabled" value="{{ 0 if cs.enabled else 1 }}">
-          <button type="submit" class="btn ghost sm">{{ 'Pause' if cs.enabled else 'Resume' }}</button>
+          <button type="submit" class="switch" role="switch" aria-checked="{{ 'true' if cs.enabled else 'false' }}" aria-label="Schedule on"><i></i></button>
         </form>
       </td>
-      <td class="muted">{{ cs.last_run_at.strftime('%Y-%m-%d %H:%M') if cs.last_run_at else '—' }}</td>
-      <td class="muted">{{ cs.next_run_at.strftime('%Y-%m-%d %H:%M') if cs.next_run_at else '—' }}</td>
-      <td>
+      <td><div class="rowact" style="justify-content:flex-end">
         <form class="inline" method="post" action="{{ url_for('ui.run_category_schedule', sid=cs.id) }}">
           <button type="submit" class="btn ghost sm">Run now</button>
         </form>
         <form class="inline" method="post" action="{{ url_for('ui.delete_category_schedule', sid=cs.id) }}"
               onsubmit="return confirm('Delete category schedule {{ cs.id }}?')">
-          <button class="btn danger sm" type="submit">Delete</button>
+          <button class="kebab danger" type="submit" aria-label="Delete schedule" title="Delete"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
         </form>
-      </td>
+      </div></td>
     </tr>
   {% else %}
-    <tr><td colspan="9" class="muted">no category schedules yet</td></tr>
+    <tr><td colspan="7" class="muted">no category schedules yet</td></tr>
   {% endfor %}
   </tbody>
 </table>
@@ -140,7 +133,7 @@
       <label>Vendor {{ hint("Leave on 'All enabled vendors' to scrape every query in the category from every enabled vendor on each tick.") }}</label>
       <select name="vendor_id">
         <option value="">— all enabled vendors —</option>
-        {% for v in vendors %}<option value="{{ v.identifier }}">{{ v.name or v.identifier }} ({{ v.identifier }})</option>{% endfor %}
+        {% for v in vendors %}<option value="{{ v.identifier }}">{{ v.name or v.identifier }} </option>{% endfor %}
       </select>
       <label>Cron {{ hint("Standard 5-field cron (min hour dom mon dow), evaluated in UTC.") }}</label>
       <div class="cronfield">

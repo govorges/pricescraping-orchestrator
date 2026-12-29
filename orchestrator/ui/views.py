@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import zlib
 from datetime import datetime, timedelta, timezone
 
 from flask import (
@@ -140,7 +141,7 @@ def _reltime(dt) -> str:
 @bp.app_template_filter("money")
 def _money_filter(value) -> str:
     """$1,234 -- cents only where they matter, below $100."""
-    if value is None or value == "":
+    if not isinstance(value, int | float):  # None, or a detail an old record lacks
         return "—"
     cents = abs(value) < 100 and round(value, 2) != round(value)
     return f"{'−' if value < 0 else ''}${abs(value):,.{2 if cents else 0}f}"
@@ -152,6 +153,41 @@ def _duration_filter(ms) -> str:
         return "—"
     s = ms / 1000
     return f"{s:.1f}s" if s < 60 else f"{int(s // 60)}m {int(s % 60)}s"
+
+
+@bp.app_template_filter("cron_next")
+def _cron_next(expr: str) -> datetime | None:
+    """When a schedule fires next, whether or not a scheduler has stamped it yet."""
+    from croniter import croniter
+
+    return croniter(expr, datetime.now(timezone.utc)).get_next(datetime) if croniter.is_valid(expr) else None
+
+
+@bp.app_template_filter("cron_words")
+def _cron_words(expr: str) -> str:
+    """Common cron shapes in words; anything else is returned as written. Times are UTC."""
+    days = {"0": "Sunday", "7": "Sunday", "1": "Monday", "2": "Tuesday", "3": "Wednesday", "4": "Thursday",
+            "5": "Friday", "6": "Saturday", "1-5": "weekdays"}
+    parts = (expr or "").split()
+    if len(parts) != 5 or parts[2:4] != ["*", "*"]:
+        return expr
+    minute, hour, dow = parts[0], parts[1], parts[4]
+    every = re.fullmatch(r"\*/(\d+)", minute)
+    if every and hour == dow == "*":
+        return f"Every {every[1]} minutes"
+    if not minute.isdigit():
+        return expr
+    if dow == "*":
+        if hour == "*":
+            return f"Hourly at :{int(minute):02d}"
+        if step := re.fullmatch(r"\*/(\d+)", hour):
+            return f"Every {step[1]} hours at :{int(minute):02d}"
+        if hour.isdigit():
+            return f"Daily at {int(hour):02d}:{int(minute):02d}"
+    elif hour.isdigit() and dow in days:
+        when = days[dow] if dow == "1-5" else f"{days[dow]}s"
+        return f"{when.capitalize()} at {int(hour):02d}:{int(minute):02d}"
+    return expr
 
 
 @bp.app_template_filter("drop_reason")
@@ -315,10 +351,7 @@ def _products_without_listings(db) -> dict[str, tuple[PriceObservation, int]]:
 
 def _upcoming(db, limit: int = 6) -> list[dict]:
     """The next schedules to fire, product and category ones together."""
-    from croniter import croniter
-
-    now = datetime.now(timezone.utc)
-    rows = [
+    rows: list[dict] = [
         {"what": s.query_object.content or s.query_object_id, "where": s.vendor.name or s.vendor_id,
          "run_url": url_for("ui.run_schedule", sid=s.id), "cron": s.cron}
         for s in db.scalars(select(Schedule).where(Schedule.enabled)) if s.vendor.enabled
@@ -328,7 +361,7 @@ def _upcoming(db, limit: int = 6) -> list[dict]:
         for s in db.scalars(select(CategorySchedule).where(CategorySchedule.enabled))
     ]
     for r in rows:
-        r["at"] = croniter(r["cron"], now).get_next(datetime) if croniter.is_valid(r["cron"]) else None
+        r["at"] = _cron_next(r["cron"])
     return sorted(rows, key=lambda r: r["at"] or datetime.max.replace(tzinfo=timezone.utc))[:limit]
 
 
@@ -499,10 +532,48 @@ def _config_from_form() -> dict:
     return config
 
 
+def _vendor_health(db) -> dict[str, dict]:
+    """Per vendor, the last 7 days: runs, how many gave usable data, the latest that did, and
+    the commonest error among the rest."""
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    out: dict[str, dict] = {}
+    for vendor_id, status, error, n, last in db.execute(
+        select(Job.vendor_id, Job.status, Job.error_type, func.count(), func.max(Job.result_at))
+        .where(Job.created_at >= since, Job.status.in_(("ok", "partial", "error", "dead")))
+        .group_by(Job.vendor_id, Job.status, Job.error_type)
+    ):
+        h = out.setdefault(vendor_id, {"runs": 0, "good": 0, "last_good": None, "error": None, "error_n": 0})
+        h["runs"] += n
+        if status in ("ok", "partial"):
+            h["good"] += n
+            h["last_good"] = max(filter(None, (h["last_good"], last)), default=None)
+        elif n > h["error_n"]:
+            h["error"], h["error_n"] = error, n
+    return out
+
+
 @bp.get("/vendors")
 def vendors():
-    rows = get_db().scalars(select(Vendor).order_by(Vendor.identifier)).all()
-    return render_template("vendors.html", vendors=rows, selector_types=SELECTOR_TYPES)
+    db = get_db()
+    return render_template(
+        "vendors.html",
+        vendors=db.scalars(select(Vendor).order_by(Vendor.identifier)).all(),
+        health=_vendor_health(db),
+        selector_types=SELECTOR_TYPES,
+    )
+
+
+@bp.post("/vendors/<identifier>/toggle")
+def toggle_vendor(identifier: str):
+    db = get_db()
+    v = db.get(Vendor, identifier)
+    if v is None:
+        flash("vendor not found", "error")
+    else:
+        v.enabled = not v.enabled
+        db.commit()
+        flash(f"{v.name or identifier} is {'on' if v.enabled else 'off: its schedules are skipped until you turn it back on'}", "ok")
+    return redirect(url_for("ui.vendors"))
 
 
 @bp.post("/vendors")
@@ -704,27 +775,48 @@ def _apply_query_form(q: QueryObject) -> None:
     q.target_price = _num("target_price") or None
 
 
+def _new_product_id(db, content: str, category_id: str | None) -> str:
+    """``gpu-rtx-5090`` for "RTX 5090" in category ``gpu``, numbered if that is taken."""
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{category_id or ''} {content}".lower()).strip("-")[:100] or "product"
+    qid, n = slug, 2
+    while db.get(QueryObject, qid):
+        qid, n = f"{slug}-{n}", n + 1
+    return qid
+
+
 @bp.post("/queries")
 def create_query():
     db = get_db()
+    content = (request.form.get("content") or "").strip()
     qid = (request.form.get("id") or "").strip()
-    if not qid:
-        flash("id is required", "error")
+    if not content and not qid:
+        flash("a search phrase is required", "error")
         return redirect(url_for("products.products_list"))
-    if db.get(QueryObject, qid):
-        flash(f"query object '{qid}' already exists", "error")
+    if qid and db.get(QueryObject, qid):
+        flash(f"product '{qid}' already exists", "error")
         return redirect(url_for("products.products_list"))
+    qid = qid or _new_product_id(db, content, request.form.get("category_id"))
     q = QueryObject(id=qid)
     _apply_query_form(q)
     try:
         QuerySchema.model_validate(q.snapshot())
     except ValueError as exc:
-        flash(f"invalid query object: {exc}", "error")
+        flash(f"invalid product: {exc}", "error")
         return redirect(url_for("products.products_list"))
     db.add(q)
+    vendors = []
+    minute = zlib.crc32(qid.encode()) % 60  # spread the load over the hour
+    cron = {"day": f"{minute} 9 * * *", "6h": f"{minute} */6 * * *"}.get(request.form.get("every", ""))
+    if cron:
+        vendors = db.scalars(select(Vendor).where(Vendor.enabled.is_(True))).all()
+        db.add_all(Schedule(name=q.content, vendor_id=v.identifier, query_object_id=qid, cron=cron, options={}) for v in vendors)
     db.commit()
-    flash(f"product '{qid}' created -- add a schedule to start collecting prices", "ok")
-    return redirect(url_for("products.settings", qid=qid))
+    if vendors:
+        _reload_scheduler()
+    name = q.content or qid
+    flash(f"{name} added" + (f", {_cron_words(cron)[0].lower()}{_cron_words(cron)[1:]} UTC. Run it now to see prices straight away" if vendors
+                             else ". Run it or give it a schedule to collect prices"), "ok")
+    return redirect(url_for("products.overview", qid=qid))
 
 
 @bp.post("/queries/<qid>/update")
@@ -854,6 +946,7 @@ def schedules():
     cat_rows = db.scalars(select(CategorySchedule).order_by(CategorySchedule.id)).all()
     return render_template(
         "schedules.html",
+        preselect=request.args.get("product", ""),
         schedules=rows,
         category_schedules=cat_rows,
         vendors=db.scalars(select(Vendor).order_by(Vendor.identifier)).all(),
@@ -1072,6 +1165,7 @@ def runs():
             pass
     return render_template(
         "runs.html",
+        limit=max(1, min(request.args.get("limit", 100, type=int), 500)),
         jobs=_jobs_query(db, request.args),
         vendors=db.scalars(select(Vendor).order_by(Vendor.identifier)).all(),
         vmap=_vendor_map(db),
