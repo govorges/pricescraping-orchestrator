@@ -25,7 +25,7 @@ jobs:
       - run: docker build -t pricescraping-orchestrator:ci .
       # migrations run and the server answers inside the image
       - run: |
-          docker run -d --name o -p 8000:8000 -e DATABASE_URL=sqlite:////tmp/o.db pricescraping-orchestrator:ci \
+          docker run -d --name orchestrator -p 8000:8000 -e DATABASE_URL=sqlite:////tmp/o.db pricescraping-orchestrator:ci \
             sh -c "alembic upgrade head && python -m orchestrator"
           curl -fsS --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
           curl -fsS localhost:8000/products > /dev/null
