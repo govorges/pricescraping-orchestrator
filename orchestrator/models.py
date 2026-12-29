@@ -423,3 +423,27 @@ class Node(Base):
     meta: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProvisionOp(Base):
+    """One piece of work on worker capacity that takes a while (adding workers, updating their
+    image), recorded as it goes so a page can follow it. Written by ``provisioning.operations``."""
+
+    __tablename__ = "provision_op"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))  # add | update
+    node_id: Mapped[str | None] = mapped_column(String(128), nullable=True)  # known once it exists
+    provider: Mapped[str] = mapped_column(String(32), default="")
+    # what was asked for (image, replicas, target, limits), enough to try it again
+    spec: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    # [{key, state, detail, started, ended}], in the order they happen
+    steps: Mapped[list] = mapped_column(JSON, default=list)
+    pull: Mapped[dict] = mapped_column(JSON, default=dict)  # layers and speed while pulling
+    log: Mapped[list] = mapped_column(JSON, default=list)
+    error: Mapped[str] = mapped_column(Text, default="")
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)  # also its heartbeat
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

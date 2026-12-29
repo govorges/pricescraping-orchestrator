@@ -14,9 +14,26 @@ containers with that ``node_id`` equal to N".
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from orchestrator.logging import get_logger
-from orchestrator.provisioning.base import NodeInfo, NodeSpec, Provisioner, ProvisioningError
+from orchestrator.provisioning.base import (
+    ImageState,
+    Machine,
+    NodeInfo,
+    NodeSpec,
+    Provisioner,
+    ProvisioningError,
+    WorkerContainer,
+)
+from orchestrator.provisioning.progress import (
+    Cancelled,
+    PullProgress,
+    Reporter,
+    explain_pull_error,
+    split_image,
+    usage_from_stats,
+)
 from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.provisioning.local")
@@ -27,6 +44,8 @@ _NODE_ID = "orchestrator.node_id"
 
 class LocalProvider(Provisioner):
     provider = "local"
+    add_steps = ("check", "pull", "start")
+    can_update = True
 
     def __init__(self, settings: Settings | None = None, *, client=None) -> None:
         self._settings = settings or get_settings()
@@ -79,18 +98,63 @@ class LocalProvider(Provisioner):
         except Exception:  # noqa: BLE001
             pass
 
-    def _require_image(self, image: str) -> None:
-        """Fail fast with a build hint instead of attempting a registry pull."""
+    def _has_image(self, image: str) -> bool | None:
+        """Whether this machine has ``image``; None when that can't be asked."""
         try:
             self._client.images.get(image)
         except AttributeError:
-            return  # test fake without an images API
-        except Exception as exc:  # noqa: BLE001 - docker.errors.ImageNotFound / APIError
+            return None  # test fake without an images API
+        except Exception:  # noqa: BLE001 - docker.errors.ImageNotFound / APIError
+            return False
+        return True
+
+    def _pull(self, image: str, report: Reporter) -> PullProgress:
+        repo, tag = split_image(image)
+        progress = PullProgress()
+        try:
+            for event in self._client.api.pull(repo, tag=tag or None, stream=True, decode=True):
+                progress.feed(event)
+                report.pull(event)
+                report.check_cancelled()
+        except Cancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - docker.errors.APIError and friends
+            progress.error = progress.error or str(exc)
+        if progress.error:
             raise ProvisioningError(
-                f"worker image {image!r} is not present locally. Build it first:\n"
-                f"    docker build -t {image} ../pricescraping-worker\n"
-                f"(original error: {exc})"
-            ) from exc
+                f"{explain_pull_error(progress.error, image)}\n"
+                f"If the image is only built on this machine, build it first:\n"
+                f"    docker build -t {image} ../pricescraping-worker"
+            )
+        return progress
+
+    def _fetch(self, image: str, refresh: bool, report: Reporter) -> None:
+        """The pull step: skipped when this machine has the image, unless a fresh copy is wanted."""
+        present = self._has_image(image)
+        if present is None or (present and not refresh):
+            report.skip("pull", "this machine already has it")
+            return
+        report.begin("pull")
+        try:
+            progress = self._pull(image, report)
+        except Cancelled:
+            raise
+        except ProvisioningError as exc:
+            if not present:
+                raise
+            report.note(str(exc))
+            report.finish("pull", "could not check for a newer copy, so the one on this machine is used")
+            return
+        report.finish("pull", progress.status or "pulled")
+
+    def _check(self, report: Reporter) -> None:
+        report.begin("check")
+        [machine] = self.machines() or [Machine(name="this machine")]
+        if not machine.ok:
+            raise ProvisioningError(f"Docker on this machine does not answer: {machine.error}")
+        memory = f", {machine.memory_bytes / 2**30:.1f} GB memory" if machine.memory_bytes else ""
+        cores = f": {machine.cpus} cores" if machine.cpus else ""
+        report.finish("check", f"Docker {machine.docker_version or 'here'} answers{cores}{memory}")
 
     def _run_one(self, node_id: str, spec: NodeSpec, index: int) -> None:
         name = f"pricescraping-worker-{node_id}-{index}"
@@ -128,14 +192,119 @@ class LocalProvider(Provisioner):
 
     # ---- Provisioner API ----
 
-    def create_node(self, spec: NodeSpec) -> NodeInfo:
+    def create_node(self, spec: NodeSpec, report: Reporter | None = None) -> NodeInfo:
+        report = report or Reporter()
         node_id = spec.name or f"local-{uuid.uuid4().hex[:8]}"
         if self._containers_for(node_id):
             raise ProvisioningError(f"node '{node_id}' already exists")
-        self._require_image(spec.image)
-        for i in range(max(spec.replicas, 0)):
-            self._run_one(node_id, spec, i)
+        self._check(report)
+        self._fetch(spec.image, spec.refresh_image, report)
+        replicas = max(spec.replicas, 0)
+        report.begin("start")
+        try:
+            for i in range(replicas):
+                report.check_cancelled()
+                self._run_one(node_id, spec, i)
+                report.update("start", f"{i + 1} of {replicas}")
+        except ProvisioningError:
+            for c in self._containers_for(node_id):  # don't leave half a node behind
+                c.remove(force=True)
+            raise
+        report.finish("start", f"{replicas} running")
         return self._node_info(node_id, self._containers_for(node_id), spec.image, spec.replicas)
+
+    def update_node(self, node_id: str, image: str | None = None, report: Reporter | None = None) -> NodeInfo:
+        report = report or Reporter()
+        containers = self._containers_for(node_id)
+        if not containers:
+            raise ProvisioningError(f"unknown node '{node_id}'")
+        image = image or (containers[0].image.tags[0] if containers[0].image.tags else self._settings.worker_image)
+        self._check(report)
+        before = getattr(containers[0].image, "id", None)
+        self._fetch(image, True, report)
+        try:
+            after = self._client.images.get(image).id
+        except Exception:  # noqa: BLE001
+            after = None
+        if before and after == before and all(getattr(c.image, "id", None) == before for c in containers):
+            report.skip("replace", "the image has not changed, so the workers were left running")
+            return self._node_info(node_id, containers, image)
+        report.begin("replace")
+        spec = NodeSpec(image=image, replicas=len(containers))
+        for i, c in enumerate(containers):
+            report.check_cancelled()  # between containers, so a worker is never left removed
+            tail = c.name.rsplit("-", 1)[-1]
+            c.remove(force=True)
+            self._run_one(node_id, spec, int(tail) if tail.isdigit() else i)
+            report.update("replace", f"{i + 1} of {len(containers)}")
+        report.finish("replace", f"{len(containers)} replaced")
+        return self._node_info(node_id, self._containers_for(node_id), image)
+
+    # ---- what the machine and containers look like ----
+
+    def machines(self) -> list[Machine]:
+        try:
+            info = self._client.info()
+        except AttributeError:
+            return []  # test fake without an info API
+        except Exception as exc:  # noqa: BLE001
+            return [Machine(name="this machine", ok=False, error=str(exc))]
+        return [Machine(
+            name=info.get("Name") or "this machine", cpus=info.get("NCPU") or 0,
+            memory_bytes=info.get("MemTotal") or 0, arch=info.get("Architecture") or "",
+            os=info.get("OperatingSystem") or "", docker_version=info.get("ServerVersion") or "",
+            containers_running=info.get("ContainersRunning") or 0,
+        )]
+
+    def containers(self) -> list[WorkerContainer]:
+        machine = next((m.name for m in self.machines()), "this machine")
+        out = []
+        for c in sorted(self._all_managed(), key=lambda c: c.name):
+            attrs = getattr(c, "attrs", None) or {}
+            w = WorkerContainer(
+                node_id=c.labels.get(_NODE_ID, "unknown"), name=c.name, machine=machine,
+                state=getattr(c, "status", ""), since=(attrs.get("State") or {}).get("StartedAt", ""),
+                image=c.image.tags[0] if c.image.tags else "",
+            )
+            if w.state == "running" and hasattr(c, "stats"):
+                try:
+                    w.cpu_percent, w.memory_bytes, w.memory_limit = usage_from_stats(c.stats(stream=False))
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("no stats for %s: %s", c.name, exc)
+            out.append(w)
+        return out
+
+    def image_state(self, image: str, target: str | None = None) -> ImageState | None:  # noqa: ARG002
+        try:
+            found = self._client.images.get(image)
+        except AttributeError:
+            return None
+        except Exception:  # noqa: BLE001
+            return ImageState()
+        attrs = getattr(found, "attrs", None) or {}
+        state = ImageState(present=True, size_bytes=attrs.get("Size") or 0)
+        try:
+            state.created = datetime.fromisoformat(str(attrs.get("Created", "")).replace("Z", "+00:00")[:32])
+        except ValueError:
+            pass
+        return state
+
+    def logs(self, node_id: str, tail: int = 20) -> dict[str, str]:
+        out = {}
+        for c in self._containers_for(node_id):
+            try:
+                out[c.name] = c.logs(tail=tail).decode("utf-8", "replace").strip()
+            except Exception:  # noqa: BLE001
+                continue
+        return out
+
+    def restart(self, node_id: str) -> int:
+        containers = self._containers_for(node_id)
+        if not containers:
+            raise ProvisioningError(f"unknown node '{node_id}'")
+        for c in containers:
+            c.restart()
+        return len(containers)
 
     def list_nodes(self) -> list[NodeInfo]:
         by_node: dict[str, list] = {}

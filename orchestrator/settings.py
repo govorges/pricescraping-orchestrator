@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     worker_network: str = "pricescraping_default"
     worker_env_redis_url: str = "redis://redis:6379/0"
     worker_env_orchestrator_base_url: str = "http://orchestrator:8000"
+    # how long newly started workers get to report in before the panel says they have not
+    provision_report_timeout_s: int = Field(default=180, ge=0)
 
     # ---- Portainer ----
     portainer_url: str = ""
