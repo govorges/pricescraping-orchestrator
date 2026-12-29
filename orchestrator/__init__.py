@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flask import Flask, g, jsonify
+from flask import Flask, g, jsonify, request
 
 from orchestrator.db import init_engine, new_session
 from orchestrator.logging import configure_logging, get_logger
@@ -49,19 +49,23 @@ def create_app(settings: Settings | None = None, *, start_scheduler: bool = Fals
 
     @app.errorhandler(404)
     def _not_found(_: Any):
-        return jsonify({"error": "not found"}), 404
+        if request.path.startswith("/api/") or not request.accept_mimetypes.accept_html:
+            return jsonify({"error": "not found"}), 404
+        from orchestrator.panel import not_found
+
+        return not_found()
 
     @app.get("/healthz", endpoint="healthz")
     def _healthz():
         return "ok", 200
 
     from orchestrator.api import register_api
+    from orchestrator.panel import register_panel
     from orchestrator.security import init_security
-    from orchestrator.ui import register_ui
 
     init_security(app, settings)
     register_api(app)
-    register_ui(app)
+    register_panel(app)
 
     if start_scheduler and settings.scheduler_enabled:
         from orchestrator.scheduler import start_scheduler as _start

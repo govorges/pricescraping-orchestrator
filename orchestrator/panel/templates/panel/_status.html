@@ -1,0 +1,11 @@
+{% set s = shell_status() %}
+<div class="strip" id="strip" hx-get="{{ url_for('panel.status_strip') }}" hx-trigger="every 15s [!document.hidden]" hx-swap="outerHTML">
+  {% if not s.redis_ok %}
+  <a href="{{ url_for('fleet.index') }}"><i class="dot crit"></i>Queue unreachable</a>
+  {% else %}
+  {% set level = 'crit' if not s.workers and (s.wanted or s.waiting) else ('warn' if s.workers < s.wanted else ('ok' if s.workers else 'idle')) %}
+  <a href="{{ url_for('fleet.index') }}"><i class="dot {{ level }}"></i>{% if s.wanted %}{{ s.workers }} of {{ s.wanted }} workers{% else %}{{ s.workers }} worker{{ 's' if s.workers != 1 }}{% endif %}</a>
+  <a href="{{ url_for('activity.timeline') }}">{% if s.running %}{{ s.running }} running · {% endif %}{{ s.waiting }} queued</a>
+  {% endif %}
+  <a href="{{ url_for('activity.timeline') }}">Last result {{ s.last_result | ago }}</a>
+</div>

@@ -102,6 +102,17 @@ def delete_deadletter(ids: list[str] | None = None, *, client: redis.Redis | Non
     return int(client.xdel(settings.deadletter_stream, *ids) or 0) if ids else 0
 
 
+def online_workers(*, client: redis.Redis | None = None, settings: Settings | None = None) -> dict[str, str]:
+    """Every worker that has announced itself lately: consumer name -> the node it runs on."""
+    settings = settings or get_settings()
+    client = client or build_redis(settings)
+    prefix = f"{settings.job_stream}.online:"
+    keys = sorted(client.scan_iter(match=f"{prefix}*", count=500))
+    if not keys:
+        return {}
+    return {key.removeprefix(prefix): node or "" for key, node in zip(keys, client.mget(keys), strict=True)}
+
+
 def stream_stats(*, client: redis.Redis | None = None, settings: Settings | None = None) -> dict:
     """Queue depth / consumer group / pending / dead-letter snapshot for the panel."""
     settings = settings or get_settings()

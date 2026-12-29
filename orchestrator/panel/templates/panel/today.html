@@ -1,0 +1,77 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}Today{% endblock %}
+{% block lead %}{{ n_products }} product{{ 's' if n_products != 1 }} at {{ n_vendors }} vendor{{ 's' if n_vendors != 1 }} · {{ runs_24h }} run{{ 's' if runs_24h != 1 }} in the last 24 hours · {% if total %}{{ total }} thing{{ 's' if total != 1 }} need{{ 's' if total == 1 }} a look{% else %}nothing needs a look{% endif %}{% endblock %}
+{% block actions %}
+<a class="btn" href="{{ url_for('prices.new_product') }}">Add a product</a>
+{{ ui.post(url_for('panel.run_all'), 'Run everything now', 'btn pri', confirm='Start a run for every schedule that is switched on?') }}
+{% endblock %}
+
+{% macro mover(m, dir) %}
+<a class="line" href="{{ url_for('prices.product', qid=m.id) }}">
+  <b class="grow">{{ m.name }}</b>{{ ui.spark(m.spark, dir) }}{{ ui.tag(m.price) }}
+  <span style="width:64px;text-align:right">{{ ui.delta(m.change) }}</span>
+</a>
+{% endmacro %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    <section class="sec">
+      <div class="sec-head"><h2>Needs a look</h2>
+        {% if total %}<span class="lbl">settled from here, without leaving the page</span><a class="more" href="{{ url_for('activity.review') }}">All {{ total }}</a>{% endif %}</div>
+      {% if items %}
+      {{ ui.look(items) }}
+      {% if more %}<p class="lbl" style="margin-top:10px"><a href="{{ url_for('activity.review') }}">{{ more }} more to review</a></p>{% endif %}
+      {% else %}
+      {{ ui.empty('All clear', 'No anomalies, no failing vendor, and every worker that should be up is up.') }}
+      {% endif %}
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h2>Price moves</h2><span class="lbl">median, against 7 days ago</span><a class="more" href="{{ url_for('prices.index') }}">All prices</a></div>
+      {% if drops or rises %}
+      <div class="two">
+        <div><div class="lbl" style="padding-bottom:8px">Got cheaper</div>
+          {% for m in drops %}{{ mover(m, 'down') }}{% else %}<p class="lbl line">Nothing got cheaper.</p>{% endfor %}</div>
+        <div><div class="lbl" style="padding-bottom:8px">Got dearer</div>
+          {% for m in rises %}{{ mover(m, 'up') }}{% else %}<p class="lbl line">Nothing got dearer.</p>{% endfor %}</div>
+      </div>
+      {% else %}
+      {{ ui.empty('No price moves yet', 'They appear once a product has been scraped more than once.') }}
+      {% endif %}
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h2>Latest runs</h2><a class="more" href="{{ url_for('activity.timeline') }}">All activity</a></div>
+      {% for r in runs %}{{ ui.run_line(r) }}{% else %}{{ ui.empty('Nothing has run yet', 'Press Run everything now, or wait for the first schedule.') }}{% endfor %}
+    </section>
+  </div>
+
+  <aside class="rail plain">
+    <section class="sec fillbox">
+      <div class="sec-head"><h2>Up next</h2><span class="lbl">{{ schedules_on }} schedule{{ 's' if schedules_on != 1 }} on</span><a class="more" href="{{ url_for('activity.schedules') }}">Schedules</a></div>
+      {% for s in next %}
+      <div class="line">
+        <div class="grow"><a href="{{ s.target_url }}"><b>{{ s.what }}</b></a><div class="lbl">{{ s.where }}{% if s.scope %} · {{ s.scope }}{% endif %} · {{ s.words }}</div></div>
+        <span class="num" title="{{ s.cron }} (UTC)">{{ (s.at | until).replace('in ', '') }}</span>
+        {{ ui.post(s.run_url, 'Run', 'btn sm', title='Run it now') }}
+      </div>
+      {% else %}
+      <p class="lbl">Nothing is scheduled. <a href="{{ url_for('activity.schedules') }}">Add a schedule</a></p>
+      {% endfor %}
+    </section>
+    <section class="sec">
+      <div class="sec-head"><h2>Workers</h2><a class="more" href="{{ url_for('fleet.index') }}">Fleet</a></div>
+      {% for n in nodes %}
+      <a class="line" href="{{ url_for('fleet.index') }}#node-{{ n.id }}">
+        <i class="dot {{ 'ok' if n.up and n.up >= n.wanted else ('warn' if n.up else 'crit') }}"></i><b class="grow">{{ n.id }}</b>
+        <span class="lbl">{% if n.jobs %}running {{ pname(n.jobs[0].query_object_id) }}{% if n.jobs | length > 1 %} and {{ n.jobs | length - 1 }} more{% endif %}{% elif n.up < n.wanted %}{{ n.up }} of {{ n.wanted }} up{% elif n.last %}idle, last result {{ n.last | ago }}{% else %}idle{% endif %}</span>
+      </a>
+      {% else %}
+      <p class="lbl">No workers were started from here{% if elsewhere %}; {{ elsewhere }} started elsewhere {{ 'is' if elsewhere == 1 else 'are' }} online{% endif %}. <a href="{{ url_for('fleet.new_worker') }}">Add a worker</a></p>
+      {% endfor %}
+    </section>
+  </aside>
+</div>
+{% endblock %}
