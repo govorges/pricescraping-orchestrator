@@ -22,12 +22,12 @@
       "strip_phrases": [],
       "url": { "start": "https://www.newegg.com/p/pl?d=", "end": "&Order=1", "pagination": { "param": "page" } },
       "selectors": {
-        "listings": "div.item-cell",
-        "title": { "css_selector": "a.item-title", "type": "text", "required": true },
-        "link": { "css_selector": "a.item-title", "type": "link", "required": true },
-        "image": { "css_selector": "a.item-img img", "type": "image" },
-        "price": { "css_selector": "li.price-current", "type": "price", "required": true },
-        "shipping": { "css_selector": "li.price-ship", "type": "misc_price" }
+        "listings": "div.goods-container",
+        "title": { "css_selector": "a.goods-title", "type": "text", "required": true },
+        "link": { "css_selector": "a.goods-title", "type": "link", "required": true },
+        "image": { "css_selector": "a.goods-img img", "type": "image" },
+        "price": { "css_selector": ".goods-price-current", "type": "price", "required": true },
+        "shipping": { "css_selector": ".goods-price-ship", "type": "misc_price" }
       }
     }
   },
