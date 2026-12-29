@@ -63,9 +63,10 @@ class PortainerProvider(Provisioner):
         if resp.status_code >= 400:
             error = _NotFound if resp.status_code == 404 else ProvisioningError
             raise error(f"Portainer {method} {path} -> HTTP {resp.status_code} {resp.text[:300]}")
-        if "json" in resp.headers.get("content-type", ""):
-            return resp.json() if resp.content else None
-        return resp.text
+        try:
+            return resp.json()
+        except ValueError:  # empty, or a pull's progress: one JSON object per line
+            return resp.text
 
     def _docker(self, env_id: int, method: str, path: str, **kw: Any) -> Any:
         return self._request(method, f"/endpoints/{env_id}/docker{path}", **kw)
@@ -198,8 +199,14 @@ class PortainerProvider(Provisioner):
         node_id = spec.name or f"{environments[env_id]}-{uuid.uuid4().hex[:6]}"
         if node_id in nodes:
             raise ProvisioningError(f"node '{node_id}' already exists")
-        for i in range(spec.replicas):
-            self._run_one(env_id, node_id, spec, i)
+        try:
+            for i in range(spec.replicas):
+                self._run_one(env_id, node_id, spec, i)
+        except ProvisioningError:
+            # don't leave half a node behind for the operator to find and delete
+            for c in self._by_node().get(node_id, (0, "", []))[2]:
+                self._remove(env_id, c["Id"])
+            raise
         _, env_name, containers = self._find(node_id)
         return self._node_info(node_id, env_name, containers, spec.replicas)
 

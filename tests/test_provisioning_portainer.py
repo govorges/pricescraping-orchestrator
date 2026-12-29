@@ -47,11 +47,12 @@ class FakePortainer:
             mine[f"id{self._n}"] = {**body, "name": q["name"], "State": "created"}
             return httpx.Response(201, json={"Id": f"id{self._n}"})
         if rest == "/images/create":
+            stream = {"content-type": "application/json"}  # what Docker calls its line-by-line progress
             image = f"{q['fromImage']}:{q['tag']}"
             if image not in self.registry:
-                return httpx.Response(200, text='{"status":"Pulling"}\r\n{"error":"pull access denied"}')
+                return httpx.Response(200, headers=stream, text='{"status":"Pulling"}\r\n{"error":"pull access denied"}')
             self.images[env].add(image)
-            return httpx.Response(200, text='{"status":"Downloaded"}')
+            return httpx.Response(200, headers=stream, text='{"status":"Pulling"}\r\n{"status":"Downloaded"}\r\n')
         cid, action = re.fullmatch(r"/containers/(\w+)(/\w+)?", rest).groups()
         if req.method == "DELETE":
             del mine[cid]
@@ -121,10 +122,11 @@ def test_unpullable_image_is_explained(provider):
 
 
 def test_container_that_cannot_start_is_cleaned_up(provider, server):
+    provider._run_one(7, "other", NodeSpec(image="w:1"), 0)
     server.fail_start = True
     with pytest.raises(ProvisioningError, match="no space left"):
         provider.create_node(NodeSpec(image="w:1", name="a", target="n1"))
-    assert server.containers[7] == {}
+    assert [c["name"] for c in server.containers[7].values()] == ["pricescraping-worker-other-0"]
 
 
 def test_one_offline_machine_does_not_hide_the_other(provider, server):
