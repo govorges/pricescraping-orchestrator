@@ -18,10 +18,10 @@ def locked(client, settings):
 
 
 def test_panel_is_open_without_a_password(client):
-    assert client.get("/vendors").status_code == 200
+    assert client.get("/fleet/vendors").status_code == 200
 
 
-@pytest.mark.parametrize("path", ["/", "/api/v1/vendors", "/metrics", "/database", "/no-such-page"])
+@pytest.mark.parametrize("path", ["/", "/api/v1/vendors", "/metrics", "/fleet/storage", "/review", "/no-such-page"])
 def test_everything_needs_the_password_once_set(locked, path):
     r = locked.get(path)
     assert r.status_code == 401 and "Basic" in r.headers["WWW-Authenticate"]
@@ -37,16 +37,16 @@ def test_health_and_ingest_keep_their_own_rules(locked):
 
 
 def test_cross_site_posts_are_refused(client):
-    assert client.post("/database/vacuum", headers={"Origin": "https://evil.test"}).status_code == 403
-    assert client.post("/database/vacuum", headers={"Origin": "null"}).status_code == 403
-    assert client.post("/database/vacuum", headers={"Origin": "http://localhost"}).status_code == 302
-    assert client.post("/database/vacuum").status_code == 302  # curl, scripts
+    assert client.post("/fleet/storage/tidy", headers={"Origin": "https://evil.test"}).status_code == 403
+    assert client.post("/fleet/storage/tidy", headers={"Origin": "null"}).status_code == 403
+    assert client.post("/fleet/storage/tidy", headers={"Origin": "http://localhost"}).status_code == 303
+    assert client.post("/fleet/storage/tidy").status_code == 303  # curl, scripts
 
 
 def test_secrets_are_not_shown(client, settings):
     settings.ingest_token = "s3cret-token"
     settings.worker_env_redis_url = "redis://:hunter2@redis:6379/0"
-    html = client.get("/nodes").get_data(as_text=True)
+    html = client.get("/fleet").get_data(as_text=True)
     assert "s3cret-token" not in html and "hunter2" not in html
     assert mask_url_password("postgresql+psycopg://u:p@h/db") == "postgresql+psycopg://u:***@h/db"
     assert mask_url_password("redis://redis:6379/0") == "redis://redis:6379/0"

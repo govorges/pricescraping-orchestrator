@@ -42,15 +42,15 @@ packages = [
     "orchestrator",
     "orchestrator.api",
     "orchestrator.provisioning",
+    "orchestrator.panel",
     "orchestrator.review",
-    "orchestrator.ui",
 ]
 
 [tool.setuptools.dynamic]
 version = { attr = "orchestrator.version.__version__" }
 
 [tool.setuptools.package-data]
-"orchestrator.ui" = ["templates/*.html", "templates/partials/*.html", "static/*"]
+"orchestrator.panel" = ["templates/panel/*.html", "templates/panel/*/*.html", "static/*", "static/fonts/*"]
 
 [tool.ruff]
 line-length = 100

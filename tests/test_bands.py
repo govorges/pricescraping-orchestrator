@@ -101,14 +101,14 @@ def test_settings_form_and_api_toggle_the_option(client):
     """The Settings checkbox and the API both turn the option on and off; Settings shows each vendor's band."""
     _seed(dynamic=False)
     _obs("usa_ebay", [240, 260, 250])
-    client.post(f"/queries/{QID}/update", data={"content": "RTX 3070", "dynamic_band": "on",
+    client.post(f"/prices/p/{QID}/settings", data={"content": "RTX 3070", "dynamic_band": "on",
                                                  "minimum_value": "100", "maximum_value": "2000",
                                                  "category_id": "gpu"})
     with session_scope() as db:
         assert db.get(QueryObject, QID).dynamic_band is True
-    html = client.get(f"/products/{QID}/settings").get_data(as_text=True)
-    assert "Price band in use" in html and "$175" in html and "$750" in html
-    assert "median $250 of the last" in html
+    html = client.get(f"/prices/p/{QID}/settings").get_data(as_text=True)
+    assert "Band in use" in html and "$175" in html and "$750" in html
+    assert "from its median of $250 over the last" in html
 
     r = client.patch(f"/api/v1/query-objects/{QID}", json={"dynamic_band": False})
     assert r.status_code == 200 and r.get_json()["dynamic_band"] is False

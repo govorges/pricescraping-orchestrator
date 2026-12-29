@@ -1,7 +1,0 @@
-{% extends "_product.html" %}
-{% from "_listings.html" import listing_filters, listing_table %}
-{% block title %}Listings · {{ q.content or q.id }}{% endblock %}
-{% block tab %}
-{{ listing_filters(url_for('products.listings', qid=q.id), args, counts, vendors_used, vmap) }}
-{{ listing_table(result, vmap) }}
-{% endblock %}

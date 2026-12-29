@@ -1,7 +1,0 @@
-{% extends "base.html" %}
-{% from "_listings.html" import listing_filters, listing_table %}
-{% block title %}Listings{% endblock %}
-{% block body %}
-{{ listing_filters(url_for('ui.tracked_listings'), args, counts, vendors, vmap, products=queries) }}
-{{ listing_table(result, vmap, qmap) }}
-{% endblock %}
