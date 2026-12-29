@@ -20,8 +20,8 @@
   <div class="url">canonical · <b>{{ t.canonical_url }}</b>
     <span class="muted">{{ hint("Session and tracking query args are stripped — this is the identity key used to recognise the listing across scrapes.") }}</span></div>
   <div class="detail-stats">
-    <div class="s"><span class="k">Current price</span><span class="v tnum">${{ t.last_price | round | int if t.last_price is not none else '—' }}</span></div>
-    <div class="s"><span class="k">First seen</span><span class="v tnum">${{ t.first_price | round | int if t.first_price is not none else '—' }}</span></div>
+    <div class="s"><span class="k">Current price</span><span class="v tnum">{{ t.last_price | money }}</span></div>
+    <div class="s"><span class="k">First seen</span><span class="v tnum">{{ t.first_price | money }}</span></div>
     <div class="s"><span class="k">Change <span class="subid">since first seen</span></span>
       <span class="v tnum {{ 'up' if t.price_change_pct and t.price_change_pct < 0 else ('down' if t.price_change_pct and t.price_change_pct > 0 else '') }}">
         {{ ('%+.1f%%' % t.price_change_pct) if t.price_change_pct is not none else '—' }}</span></div>
@@ -35,8 +35,8 @@
     <h2>Price over time</h2>
     <span class="sub">{{ t.observations_count }} observation(s)</span>
     <span class="right legend">
-      <span><i style="background:var(--accent)"></i>observed price</span>
-      {% if t.first_price is not none %}<span><i style="background:var(--ink-muted)"></i>first seen ${{ t.first_price | round | int }}</span>{% endif %}
+      
+      {% if t.first_price is not none %}{% endif %}
     </span>
   </header>
   <svg class="chart" id="tl-chart" viewBox="0 0 760 230" role="img" aria-label="Price of this listing over time"></svg>
@@ -58,7 +58,7 @@
       <li>
         <time>{{ p.observed_at.strftime('%b %d') if p.observed_at else '' }}
           <span>{{ p.observed_at.strftime('%H:%M') if p.observed_at else '' }}</span></time>
-        <span class="obs-price tnum">${{ p.price | round | int }}</span>
+        <span class="obs-price tnum">{{ p.price | money }}</span>
         <span class="obs-delta {{ 'up' if diff and diff < 0 else ('down' if diff and diff > 0 else 'flat') }}">
           {%- if diff and diff != 0 -%}
             {{ '%+d' % (diff | round | int) }}
@@ -82,18 +82,9 @@ document.addEventListener("DOMContentLoaded", function () {
   var empty = document.getElementById("tl-empty");
   if (history.length < 2) { svg.hidden = true; empty.hidden = false; return; }
   var pts = history.map(function (h) { return h.price; });
-  var labels = history.map(function (h) {
-    return new Date(h.t).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  });
-  if (labels.length > 5) {
-    labels = [0, 0.25, 0.5, 0.75, 1].map(function (f) {
-      return new Date(history[Math.round(f * (history.length - 1))].t)
-        .toLocaleDateString(undefined, { month: "short", day: "numeric" });
-    });
-  }
   window.registerChart(svg, function () {
     window.drawLineChart(svg, [{ name: "price", points: pts }],
-      { xlabels: labels, ref: {{ t.first_price | tojson }}, refLabel: "first seen" });
+      { xs: history.map(function (h) { return h.t; }), ref: {{ t.first_price | tojson }}, refLabel: "first seen" });
   });
 });
 </script>

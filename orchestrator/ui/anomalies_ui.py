@@ -139,16 +139,22 @@ def inbox():
     if selected is None and rows:
         selected = rows[0]
 
+    ids = [a.id for a in rows]
     ctx = {}
     if selected is not None:
+        at = ids.index(selected.id) if selected.id in ids else 0
+        after = [i for i in (*ids[at + 1:], *reversed(ids[:at])) if i != selected.id]
+        ctx["next_id"] = after[0] if after else None  # where to go once this one is dealt with
         job = db.get(Job, selected.job_id)
-        ctx = {
+        ctx |= {
             "evidence": _evidence(selected),
             "obs": db.scalars(select(PriceObservation).where(PriceObservation.job_id == selected.job_id)).first(),
             "can_rerun": job is not None,
         }
+    undo = db.get(Anomaly, request.args.get("undo", 0, type=int))
     return render_template(
-        "anomalies.html", rows=rows, selected=selected, status=status, kind=kind, qid=qid, job_id=job_id,
+        "anomalies.html", undo=undo if undo and undo.status == "reviewed" else None,
+        n_listed=kind_counts.get(kind, 0) if kind else sum(kind_counts.values()), rows=rows, selected=selected, status=status, kind=kind, qid=qid, job_id=job_id,
         kind_counts=kind_counts, status_counts=status_counts, kind_labels=KIND_LABELS, kind_tags=KIND_TAGS,
         qmap=_query_map(db), vmap=_vendor_map(db), **ctx,
     )
@@ -169,11 +175,28 @@ def resolve_anomaly(aid: int):
             rerun(db, job, scheduled_by="panel:anomaly-rerun")
         label = resolve(db, a, action, phrase=request.form.get("phrase", ""))
         db.commit()
-        flash(label, "ok")
+        if "undo=" not in request.form.get("next", ""):  # that page shows its own message, with an Undo
+            flash(label, "ok")
     except Exception as exc:  # noqa: BLE001 -- surface it on the page, not as a 500
         db.rollback()
         flash(str(exc), "error")
     return redirect(_local_next() or url_for("anomalies.inbox", id=aid))
+
+
+@bp.post("/anomalies/dismiss")
+def dismiss_all():
+    """Dismiss every open anomaly the inbox's filters currently match."""
+    db = get_db()
+    stmt = select(Anomaly).where(Anomaly.status == "open")
+    for field, column in (("kind", Anomaly.kind), ("qid", Anomaly.query_object_id), ("job", Anomaly.job_id)):
+        if value := request.form.get(field):
+            stmt = stmt.where(column == value)
+    found = db.scalars(stmt).all()
+    for a in found:
+        resolve(db, a, "dismiss")
+    db.commit()
+    flash(f"{len(found)} dismissed", "ok")
+    return redirect(url_for("anomalies.inbox", qid=request.form.get("qid") or None))
 
 
 # ---- rules ------------------------------------------------------------------------

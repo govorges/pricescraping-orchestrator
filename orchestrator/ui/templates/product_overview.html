@@ -25,7 +25,7 @@
 <div class="vitals">
   <div class="vital">
     <span class="lbl">Current median {{ hint("The median of each vendor's latest median, so one vendor's pricing doesn't stand in for the product. Changes compare each vendor with its own earlier price, then average across vendors.") }}</span>
-    <span class="val tnum">{% if current_median is not none %}${{ current_median | round | int }}{% else %}—{% endif %}</span>
+    <span class="val tnum">{{ current_median | money }}</span>
     <span class="meta">{% if change_7d is not none %}<span class="delta {{ 'up' if change_7d < 0 else 'down' }}">{{ '%+.1f%%' % change_7d }}</span> vs 7d ago{% elif current_median is not none %}needs a second run{% else %}no history yet{% endif %}
       {%- if vendors_in_current > 1 %} · {{ vendors_in_current }} vendors{% endif %}</span>
   </div>
@@ -36,12 +36,12 @@
   </div>
   <div class="vital">
     <span class="lbl">All-time low {{ hint("Lowest single listing price ever recorded across every observation for this query, not just the current run's median. Auctions are left out -- a current bid isn't a price you can buy at.") }}</span>
-    <span class="val tnum">{% if stats.get('low_min') is not none %}${{ stats.get('low_min') | round | int }}{% else %}—{% endif %}</span>
+    <span class="val tnum">{{ stats.get('low_min') | money }}</span>
     <span class="meta">across {{ stats.get('observations', 0) }} run{{ 's' if stats.get('observations') != 1 }}</span>
   </div>
   <div class="vital">
     <span class="lbl">Volatility {{ hint("How much each vendor's median price swings between runs (standard deviation), averaged across vendors. Higher means the price moves around more.") }}</span>
-    <span class="val tnum">{% if volatility is not none %}${{ volatility | round | int }}{% else %}—{% endif %}</span>
+    <span class="val tnum">{{ volatility | round | money if volatility is not none else '—' }}</span>
     <span class="meta">std dev of median</span>
   </div>
   <div class="vital">
@@ -54,7 +54,7 @@
 <div class="row split">
   <div class="panel lifted">
     <header>
-      <h2>Price over time</h2>
+      <h2>Price over time</h2><span class="sub">median per run</span>
       <div class="right">
         <a class="btn ghost sm" href="{{ url_for('insights.export_query_observations', qid=q.id, fmt='csv') }}">CSV</a>
         <a class="btn ghost sm" href="{{ url_for('insights.export_query_observations', qid=q.id, fmt='json') }}">JSON</a>
@@ -81,10 +81,10 @@
         <tbody>
         {% for v in by_vendor %}
           <tr data-vendor-row="{{ v.vendor_id }}">
-            <td class="mono">{{ v.vendor_id }}</td>
+            <td>{{ vendor_tip(v.vendor_id, vmap) }}</td>
             <td class="num tnum">{{ v.n }}</td>
-            <td class="num tnum">{% if v.mean_avg is not none %}${{ v.mean_avg | round | int }}{% else %}—{% endif %}</td>
-            <td class="num tnum">{% if v.last_median is not none %}${{ v.last_median | round | int }}{% else %}—{% endif %}</td>
+            <td class="num tnum">{{ v.mean_avg | money }}</td>
+            <td class="num tnum">{{ v.last_median | money }}</td>
           </tr>
         {% else %}
           <tr><td colspan="4" class="muted">no observations yet</td></tr>
@@ -107,11 +107,11 @@
     {% for o in history_rows %}
       <tr data-vendor-row="{{ o.vendor_id }}">
         <td class="muted">{{ o.observed_at.strftime('%Y-%m-%d %H:%M') if o.observed_at else '—' }}</td>
-        <td class="mono">{{ o.vendor_id }}</td>
+        <td>{{ vendor_tip(o.vendor_id, vmap) }}</td>
         <td>{{ status_badge(o.status) }}</td>
-        <td class="num tnum">{% if o.price_low is not none %}${{ o.price_low | round | int }}{% else %}—{% endif %}</td>
-        <td class="num tnum">{% if o.price_mean is not none %}${{ o.price_mean | round | int }}{% else %}—{% endif %}</td>
-        <td class="num tnum">{% if o.price_median is not none %}${{ o.price_median | round | int }}{% else %}—{% endif %}</td>
+        <td class="num tnum">{{ o.price_low | money }}</td>
+        <td class="num tnum">{{ o.price_mean | money }}</td>
+        <td class="num tnum">{{ o.price_median | money }}</td>
         <td class="num tnum">{{ o.listings_kept }}</td>
         <td class="num"><a href="{{ url_for('ui.run_detail', job_id=o.job_id) }}" title="{{ o.job_id }}">Open run</a></td>
       </tr>
@@ -133,19 +133,14 @@ document.addEventListener("DOMContentLoaded", function () {
     ? new Set(Array.prototype.map.call(chipsBox.querySelectorAll("[data-vendor]"), function (b) { return b.dataset.vendor; }))
     : null; // no chip row (<=1 vendor) -> no filtering at all
 
-  function fmtDate(iso) {
-    var d = new Date(iso); return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  }
-  // vendor lines skip green, which is kept for the low line
-  var VENDOR_COLORS = ["#2f6fed", "#f5a623", "#a855f7", "#14b8a6", "#fb923c", "#ef4444", "#8b93ab"];
   var VENDORS = {{ by_vendor | map(attribute='vendor_id') | list | tojson }};
   var VNAMES = { {% for v in by_vendor %}{{ v.vendor_id | tojson }}: {{ (vmap[v.vendor_id].name if v.vendor_id in vmap and vmap[v.vendor_id].name else v.vendor_id) | tojson }}{{ ',' if not loop.last }}{% endfor %} };
   var legend = document.getElementById("insightLegend");
-  function colorFor(v) { var i = VENDORS.indexOf(v); return VENDOR_COLORS[(i < 0 ? 0 : i) % VENDOR_COLORS.length]; }
-  function legendItem(color, text) {
-    var span = document.createElement("span"), dot = document.createElement("i");
-    dot.style.background = color;
-    span.appendChild(dot); span.appendChild(document.createTextNode(text));
+  function colorFor(v) { return window.seriesColor(VENDORS.indexOf(v)); }
+  function legendItem(s) {
+    var span = document.createElement("span"), key = document.createElement("i");
+    key.style.borderTopColor = s.color; if (s.dashed) key.className = "dashed";
+    span.append(key, document.createTextNode(s.label));
     return span;
   }
   function draw() {
@@ -160,15 +155,11 @@ document.addEventListener("DOMContentLoaded", function () {
       var lows = Object.keys(lastLow).map(function (k) { return lastLow[k]; });
       return lows.length ? Math.min.apply(null, lows) : null;
     });
-    var xs = byVendor.xs;
-    var labels = xs.length > 5
-      ? [0, 0.25, 0.5, 0.75, 1].map(function (f) { return fmtDate(xs[Math.round(f * (xs.length - 1))]); })
-      : xs.map(fmtDate);
-    var series = byVendor.series.concat([{ name: "low", points: low, color: "#22c55e" }]);
-    window.drawLineChart(svg, series, { xlabels: labels });
+    byVendor.series.forEach(function (s) { s.label = VNAMES[s.name] || s.name; });
+    var series = byVendor.series.concat([{ name: "low", label: "Lowest to buy", points: low, color: "var(--ink-muted)", dashed: true }]);
+    window.drawLineChart(svg, series, { xs: byVendor.xs });
     legend.textContent = "";
-    byVendor.series.forEach(function (s) { legend.appendChild(legendItem(s.color, (VNAMES[s.name] || s.name) + " median")); });
-    legend.appendChild(legendItem("#22c55e", "lowest anywhere (excl. auctions)"));
+    series.forEach(function (s) { legend.appendChild(legendItem(s)); });
   }
   function applyRowFilters() {
     document.querySelectorAll("[data-vendor-row]").forEach(function (row) {

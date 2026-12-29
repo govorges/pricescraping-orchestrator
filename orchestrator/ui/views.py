@@ -5,12 +5,14 @@ the same helpers the JSON API uses, then redirect back.
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 
 from flask import (
     Blueprint,
     current_app,
     flash,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -43,7 +45,9 @@ from orchestrator.runs import OPEN_STATUSES, cancel_run, purge_runs, rerun, retr
 from orchestrator.schemas import QueryObject as QuerySchema
 from orchestrator.schemas import VendorConfig
 from orchestrator.settings import mask_url_password
-from orchestrator.timeutil import as_utc, iso_utc
+from orchestrator.timeutil import iso_utc
+from orchestrator.ui import listing_query
+from orchestrator.ui.listing_query import ENDED_AFTER_MISSED_RUNS
 
 bp = Blueprint(
     "ui",
@@ -133,6 +137,42 @@ def _reltime(dt) -> str:
     return f"in {out}" if future else f"{out} ago"
 
 
+@bp.app_template_filter("money")
+def _money_filter(value) -> str:
+    """$1,234 -- cents only where they matter, below $100."""
+    if value is None or value == "":
+        return "—"
+    cents = abs(value) < 100 and round(value, 2) != round(value)
+    return f"{'−' if value < 0 else ''}${abs(value):,.{2 if cents else 0}f}"
+
+
+@bp.app_template_filter("duration")
+def _duration_filter(ms) -> str:
+    if ms is None:
+        return "—"
+    s = ms / 1000
+    return f"{s:.1f}s" if s < 60 else f"{int(s // 60)}m {int(s % 60)}s"
+
+
+@bp.app_template_filter("drop_reason")
+def _drop_reason_filter(reason) -> str:
+    """The worker's drop reason in words."""
+    r = reason or ""
+    phrases = ", ".join(f"“{p}”" for p in re.findall(r"'([^']*)'", r) or re.findall(r'"([^"]*)"', r))
+    if r.startswith("excluded_phrases_found"):
+        return f"Contains {phrases}" if phrases else "Contains an excluded phrase"
+    if r.startswith("phrases_not_found"):
+        return f"Title lacks {phrases}" if phrases else "Title lacks the search phrase"
+    if r.startswith("condition_for_parts"):
+        return f"Sold for parts: {phrases}"
+    if r.startswith("missing required field"):
+        return f"No {r.split(':', 1)[-1].strip()} on the page"
+    if m := re.match(r"Price ([\d.]+) (not greater|greater) than \w+ ([\d.]+)", r):
+        side = "at or below your minimum" if m[2] == "not greater" else "above your maximum"
+        return f"{_money_filter(float(m[1]))} is {side} of {_money_filter(float(m[3]))}"
+    return r
+
+
 @bp.app_template_filter("reltime")
 def _reltime_filter(dt):
     return _reltime(dt)
@@ -163,22 +203,23 @@ def _nav_context():
         ) or 0
     except Exception:  # noqa: BLE001
         pass
-    return {"nav": nav, "provider": _settings().provider}
+    return {"nav": nav}
+
+
+@bp.get("/palette.json")
+def palette():
+    """What the quick-search box can jump to, besides the pages it already knows."""
+    db = get_db()
+    return jsonify([
+        *({"label": q.content or q.id, "hint": q.category.name or q.category.id if q.category else "Product",
+           "url": url_for("products.overview", qid=q.id)}
+          for q in db.scalars(select(QueryObject).order_by(QueryObject.content))),
+        *({"label": v.name or v.identifier, "hint": "Vendor runs", "url": url_for("ui.runs", vendor_id=v.identifier)}
+          for v in db.scalars(select(Vendor).order_by(Vendor.name))),
+    ])
 
 
 # ---- dashboard ----
-
-
-def _sparkline(db, qid: str, points: int = 14) -> list[float]:
-    """Last N median-price observations for a query object, oldest-first."""
-    rows = db.scalars(
-        select(PriceObservation.price_median)
-        .where(PriceObservation.query_object_id == qid, PriceObservation.price_median.is_not(None),
-               PriceObservation.excluded.is_(False))
-        .order_by(PriceObservation.observed_at.desc())
-        .limit(points)
-    ).all()
-    return [round(r, 2) for r in reversed(rows)]
 
 
 def _vitals_context(db) -> dict:
@@ -198,7 +239,9 @@ def _vitals_context(db) -> dict:
         )
     ]
     obs_total = db.scalar(select(func.count()).select_from(PriceObservation)) or 0
-    first_q = db.scalar(select(QueryObject.id).order_by(QueryObject.id).limit(1))
+    severities = dict(db.execute(
+        select(Anomaly.severity, func.count()).where(Anomaly.status == "open").group_by(Anomaly.severity)
+    ).all())
     return {
         "queue": queue,
         "queue_depth": queue["waiting"],
@@ -208,67 +251,119 @@ def _vitals_context(db) -> dict:
         "jobs_24h": jobs_24h,
         "jobs_split": jobs_split,
         "obs_total": obs_total,
-        "obs_spark": _sparkline(db, first_q) if first_q else [],
+        "anomalies": sum(severities.values()),
+        "anomalies_high": severities.get("high", 0),
         "freshness": db.scalar(select(func.max(Job.result_at))),
         "deadletter": queue.get("deadletter", 0),
         "redis_error": queue.get("error"),
     }
 
 
-def _attention(db, queue: dict, nodes) -> list[dict]:
-    """Things an operator should look at now — semantic, most-severe first."""
+def _attention(db, vitals: dict, nodes) -> list[dict]:
+    """Things an operator should look at now — most severe first. ``href`` is an endpoint."""
     items: list[dict] = []
-    if "error" in queue:
-        items.append({"level": "crit", "text": f"Redis unreachable — {queue.get('error', 'no connection')}"})
-    if queue.get("deadletter"):
-        items.append({"level": "crit",
-                      "text": f"{queue['deadletter']} run(s) in the dead-letter stream",
-                      "href": "runs", "args": {"status": "dead"}})
+    if vitals["redis_error"]:
+        items.append({"level": "crit", "text": f"Redis is unreachable, so nothing can run: {vitals['redis_error']}"})
+    elif vitals["queue_depth"] and not vitals["workers_up"]:
+        items.append({"level": "crit", "text": f"{vitals['queue_depth']} run(s) are waiting and no worker is online",
+                      "href": "ui.nodes"})
+    if n := vitals["deadletter"]:
+        items.append({"level": "crit", "text": f"{n} run{'s' if n != 1 else ''} failed for good and can be retried",
+                      "href": "ui.runs", "args": {"status": "dead"}})
+    for a in db.scalars(
+        select(Anomaly).where(Anomaly.status == "open", Anomaly.kind == "target")
+        .order_by(Anomaly.detected_at.desc()).limit(3)
+    ):
+        q = db.get(QueryObject, a.query_object_id)
+        items.append({"level": "info", "text": f"{q.content or q.id if q else a.query_object_id}: {a.title[0].lower()}{a.title[1:]}",
+                      "href": "anomalies.inbox", "args": {"id": a.id}})
     for n in nodes:
         if (n.replicas_running or 0) < (n.replicas_desired or 0):
             items.append({"level": "warn",
-                          "text": f"{n.id} — {n.replicas_running}/{n.replicas_desired} replicas up",
-                          "href": "nodes"})
-    for q in db.scalars(select(QueryObject)).all():
-        latest = db.scalars(
-            select(PriceObservation)
-            .where(PriceObservation.query_object_id == q.id)
-            .order_by(PriceObservation.observed_at.desc())
-            .limit(2)
-        ).all()
-        if latest and all((o.listings_kept or 0) == 0 for o in latest):
-            job = db.get(Job, latest[0].job_id)
-            why = {"ChallengePage": "blocked by the vendor", "NoListings": "the vendor's page may have changed"}.get(
-                job.error_type if job else None, "nothing matched")
-            runs = "last run" if len(latest) == 1 else f"last {len(latest)} runs"
-            items.append({"level": "warn", "text": f"{q.content or q.id} — {runs} kept no listings: {why}",
-                          "href": "run_detail" if job else "runs", "args": {"job_id": job.job_id} if job else {}})
+                          "text": f"{n.id} has {n.replicas_running} of {n.replicas_desired} workers up",
+                          "href": "ui.nodes"})
+    empty: dict[tuple, list] = {}
+    for qid, (obs, runs) in _products_without_listings(db).items():
+        job = db.get(Job, obs.job_id)
+        empty.setdefault((obs.vendor_id, job.error_type if job else None), []).append((qid, obs, runs))
+    vendors = _vendor_map(db)
+    for (vendor_id, error), hits in empty.items():
+        why = {"ChallengePage": "blocked the scrape", "NoListings": "may have changed its page"}.get(error, "returned nothing that matches")
+        vendor = vendors[vendor_id].name if vendor_id in vendors else vendor_id
+        names = [(q.content or q.id) if (q := db.get(QueryObject, qid)) else qid for qid, _, _ in hits]
+        listed = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+        items.append({"level": "warn", "text": f"{vendor} {why}: no listings for {listed}",
+                      "href": "ui.run_detail", "args": {"job_id": hits[0][1].job_id}})
     return items
+
+
+def _products_without_listings(db) -> dict[str, tuple[PriceObservation, int]]:
+    """Products whose latest two runs (or only run) kept nothing: ``{id: (latest run, runs)}``."""
+    rank = func.row_number().over(
+        partition_by=PriceObservation.query_object_id, order_by=PriceObservation.observed_at.desc()
+    ).label("n")
+    recent = select(PriceObservation.id, rank).subquery()
+    by_product: dict[str, list[PriceObservation]] = {}
+    for o in db.scalars(
+        select(PriceObservation).join(recent, recent.c.id == PriceObservation.id)
+        .where(recent.c.n <= 2).order_by(PriceObservation.observed_at.desc())
+    ):
+        by_product.setdefault(o.query_object_id, []).append(o)
+    return {qid: (obs[0], len(obs)) for qid, obs in by_product.items()
+            if all((o.listings_kept or 0) == 0 for o in obs)}
+
+
+def _upcoming(db, limit: int = 6) -> list[dict]:
+    """The next schedules to fire, product and category ones together."""
+    from croniter import croniter
+
+    now = datetime.now(timezone.utc)
+    rows = [
+        {"what": s.query_object.content or s.query_object_id, "where": s.vendor.name or s.vendor_id,
+         "run_url": url_for("ui.run_schedule", sid=s.id), "cron": s.cron}
+        for s in db.scalars(select(Schedule).where(Schedule.enabled)) if s.vendor.enabled
+    ] + [
+        {"what": f"All {s.category.name or s.category_id}", "where": s.vendor.name if s.vendor else "every vendor",
+         "run_url": url_for("ui.run_category_schedule", sid=s.id), "cron": s.cron}
+        for s in db.scalars(select(CategorySchedule).where(CategorySchedule.enabled))
+    ]
+    for r in rows:
+        r["at"] = croniter(r["cron"], now).get_next(datetime) if croniter.is_valid(r["cron"]) else None
+    return sorted(rows, key=lambda r: r["at"] or datetime.max.replace(tzinfo=timezone.utc))[:limit]
 
 
 @bp.get("/")
 def dashboard():
+    from orchestrator.ui.insights import _leaderboard
+
     db = get_db()
     vitals = _vitals_context(db)
     nodes = db.scalars(select(Node).order_by(Node.id)).all()
     queries = db.scalars(select(QueryObject).order_by(QueryObject.id)).all()
-    categories = db.scalars(select(Category).order_by(Category.id)).all()
-    upcoming = db.scalars(
-        select(Schedule).where(Schedule.enabled).order_by(Schedule.next_run_at.asc().nullslast()).limit(5)
-    ).all()
+    board = _leaderboard(db)
+    moved = sorted((r for r in board if r["change_pct"]), key=lambda r: r["change_pct"])
+    drops = [r for r in moved if r["change_pct"] < 0][:5]
+    rises = [r for r in reversed(moved) if r["change_pct"] > 0][:5]
+    # open the chart on something worth seeing: the biggest move, else whatever has most history
+    lead = max([*drops[:1], *rises[:1]], key=lambda r: abs(r["change_pct"]), default=None) \
+        or max(board, key=lambda r: r["observations"], default=None)
+    vmap = _vendor_map(db)
     return render_template(
         "dashboard.html",
         vitals=vitals,
         nodes=nodes,
+        drops=drops,
+        rises=rises,
+        chart_default=lead["id"] if lead else None,
         jobs=_jobs_query(db, {"limit": 8}),
-        upcoming=upcoming,
-        enabled_schedules=db.scalar(select(func.count()).select_from(Schedule).where(Schedule.enabled)),
-        attention=_attention(db, vitals["queue"], nodes),
-        queries=queries,
-        categories=categories,
-        vmap=_vendor_map(db),
-        qmap=_query_map(db),
-        qo_names={q.id: (q.content or q.id) for q in queries},
+        upcoming=_upcoming(db),
+        enabled_schedules=sum(
+            db.scalar(select(func.count()).select_from(m).where(m.enabled)) for m in (Schedule, CategorySchedule)
+        ),
+        attention=_attention(db, vitals, nodes),
+        vmap=vmap,
+        vnames={k: v.name or k for k, v in vmap.items()},
+        qmap={q.id: q for q in queries},
         qo_options=sorted(
             (
                 {
@@ -280,7 +375,6 @@ def dashboard():
             ),
             key=lambda o: (o["category"] == "Uncategorised", o["category"].lower(), o["name"].lower()),
         ),
-        jobs_per_min=_jobs_per_min_by_node(db),
     )
 
 
@@ -593,24 +687,6 @@ def _query_price_stats(db, qid: str) -> dict | None:
     }
 
 
-def _active_listing_counts(db) -> dict[str, int]:
-    """Number of currently-active (not ended/sold), non-hidden tracked listings
-    per query object -- one bulk pass over every (vendor, query) run history
-    instead of the per-row query :func:`_run_times_by_vendor` would need."""
-    rows = db.execute(
-        select(TrackedListing.query_object_id, TrackedListing.vendor_id, TrackedListing.last_seen_at)
-        .where(~TrackedListing.hidden)
-    ).all()
-    run_times = _all_run_times_by_key(db)
-    counts: dict[str, int] = {}
-    for qid, vid, last_seen in rows:
-        seen = as_utc(last_seen)
-        newer = [r for r in run_times.get((vid, qid), []) if seen is None or r > seen]
-        if len(newer) < ENDED_AFTER_MISSED_RUNS:
-            counts[qid] = counts.get(qid, 0) + 1
-    return counts
-
-
 @bp.get("/queries")
 def queries():
     """Old Query objects page -- now the Products list."""
@@ -697,50 +773,6 @@ def apply_query_excludes(qid: str):
     return redirect(url_for("products.settings", qid=qid))
 
 
-# A listing absent from this many of its vendor's latest clean runs in a row
-# is treated as sold or ended. One miss isn't enough: search results shuffle
-# between runs, so a listing that's still for sale often drops off one page
-# of results and comes back on the next run.
-ENDED_AFTER_MISSED_RUNS = 2
-
-TRACKED_LISTING_SORTS = {
-    "last_seen": TrackedListing.last_seen_at.desc(),
-    "first_seen": TrackedListing.first_seen_at.desc(),
-    "price_asc": TrackedListing.last_price.asc(),
-    "price_desc": TrackedListing.last_price.desc(),
-}
-
-
-def _run_times_by_vendor(db, qid: str) -> dict[str, list]:
-    """Sorted (desc) ``observed_at`` of every *trustworthy* scrape run per vendor
-    for a query object — used to tell whether a listing was in the most recent
-    run(s). A run with ``status == "error"`` (includes a blocked/challenge-page
-    scrape that returned zero listings) proves nothing about what's still
-    listed, so it is never held against a listing's absence. Neither is a run
-    left out of trends (e.g. one that kept far fewer listings than usual)."""
-    rows = db.execute(
-        select(PriceObservation.vendor_id, PriceObservation.observed_at)
-        .where(PriceObservation.query_object_id == qid, PriceObservation.status != "error",
-               PriceObservation.excluded.is_(False))
-        .order_by(PriceObservation.observed_at.desc())
-    ).all()
-    out: dict[str, list] = {}
-    for vid, at in rows:
-        out.setdefault(vid, []).append(as_utc(at))
-    return out
-
-
-def _annotate_activity(rows, runs_by_vendor: dict[str, list]) -> None:
-    """Attach ``.active`` / ``.runs_missed`` to each TrackedListing in place. A
-    listing missing from its vendor's last ``ENDED_AFTER_MISSED_RUNS`` clean
-    runs has probably sold or ended."""
-    for t in rows:
-        seen = as_utc(t.last_seen_at)
-        newer = [r for r in runs_by_vendor.get(t.vendor_id, []) if seen is None or r > seen]
-        t.runs_missed = len(newer)
-        t.active = t.runs_missed < ENDED_AFTER_MISSED_RUNS
-
-
 @bp.get("/queries/<qid>/listings")
 def query_listings(qid: str):
     """Old per-query listings page -- now the product's Listings tab."""
@@ -782,61 +814,19 @@ def delete_tracked(tracked_id: int):
 
 # ---- tracked listings (price-over-time by canonical URL) ----
 
-def _all_run_times_by_key(db) -> dict[tuple[str, str], list]:
-    """(vendor_id, query_object_id) -> descending list of *trustworthy* run
-    ``observed_at`` — see :func:`_run_times_by_vendor` on why ``status ==
-    "error"`` runs (including a blocked/challenge-page scrape) are excluded."""
-    rows = db.execute(
-        select(PriceObservation.vendor_id, PriceObservation.query_object_id,
-               PriceObservation.observed_at)
-        .where(PriceObservation.status != "error", PriceObservation.excluded.is_(False))
-        .order_by(PriceObservation.observed_at.desc())
-    ).all()
-    out: dict[tuple[str, str], list] = {}
-    for vid, qid, at in rows:
-        out.setdefault((vid, qid), []).append(as_utc(at))
-    return out
-
-
 @bp.get("/tracked")
 def tracked_listings():
     db = get_db()
-    stmt = select(TrackedListing)
-    if vendor := request.args.get("vendor_id"):
-        stmt = stmt.where(TrackedListing.vendor_id == vendor)
-    if qo := request.args.get("query_object_id"):
-        stmt = stmt.where(TrackedListing.query_object_id == qo)
-    if lt := request.args.get("listing_type"):
-        stmt = stmt.where(TrackedListing.listing_type == lt)
-    show = request.args.get("show", "visible")
-    if show == "visible":
-        stmt = stmt.where(~TrackedListing.hidden)
-    elif show == "hidden":
-        stmt = stmt.where(TrackedListing.hidden)
-    order = TRACKED_LISTING_SORTS.get(request.args.get("sort", "last_seen"), TRACKED_LISTING_SORTS["last_seen"])
-    rows = list(db.scalars(stmt.order_by(order).limit(500)).all())
-
-    runs = _all_run_times_by_key(db)
-    for t in rows:
-        seen = as_utc(t.last_seen_at)
-        newer = [r for r in runs.get((t.vendor_id, t.query_object_id), [])
-                 if seen is None or r > seen]
-        t.runs_missed = len(newer)
-        t.active = t.runs_missed < ENDED_AFTER_MISSED_RUNS
-
-    status = request.args.get("status", "all")
-    if status == "active":
-        rows = [t for t in rows if t.active]
-    elif status == "inactive":
-        rows = [t for t in rows if not t.active]
-
+    page, counts = listing_query.find(db, request.args)
+    vmap = _vendor_map(db)
     return render_template(
         "tracked_listings.html",
-        rows=rows,
-        vmap=_vendor_map(db),
+        result=page,
+        counts=counts,
+        vmap=vmap,
         qmap=_query_map(db),
-        vendors=db.scalars(select(Vendor).order_by(Vendor.identifier)).all(),
-        queries=db.scalars(select(QueryObject).order_by(QueryObject.id)).all(),
+        vendors=sorted(vmap),
+        queries=db.scalars(select(QueryObject).order_by(QueryObject.content)).all(),
         args=request.args,
     )
 
@@ -1065,7 +1055,7 @@ def run_category_schedule(sid: int):
         flash(f"queued {len(jobs)} job(s) across {n_vendors} vendor(s)", "ok")
     except Exception as exc:  # noqa: BLE001
         flash(f"enqueue failed: {exc}", "error")
-    return redirect(url_for("ui.schedules"))
+    return redirect(_local_next() or url_for("ui.schedules"))
 
 
 # ---- runs (one scrape of one product at one vendor; a ``Job`` row) ----
@@ -1217,6 +1207,7 @@ def run_detail(job_id: str):
         drop_groups=sorted(drop_groups.items(), key=lambda kv: -kv[1]),
         changes=_run_changes(db, job, listings, obs),
         product=db.get(QueryObject, job.query_object_id),
+        schedule=db.get(Schedule, job.schedule_id) if job.schedule_id else None,
         anomalies=db.scalars(select(Anomaly).where(Anomaly.job_id == job_id).order_by(Anomaly.id)).all(),
         vmap=_vendor_map(db), qmap=_query_map(db),
     )

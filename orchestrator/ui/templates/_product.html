@@ -4,14 +4,20 @@
 {% set lo, hi = q.effective_band() %}
 {% block heading %}{{ q.content or q.id }}{% endblock %}
 
+{% block action %}
+<form class="inline" method="post" action="{{ url_for('products.run_now', qid=q.id) }}">
+  <input type="hidden" name="next" value="{{ request.path }}">
+  <button class="btn" type="submit" title="Scrape it now at every vendor that is switched on"><svg viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></svg><span>Run now</span></button>
+</form>
+{% endblock %}
+
 {% block body %}
 <div class="product-head">
   <nav class="crumbs" aria-label="Breadcrumb">
     <a href="{{ url_for('products.products_list') }}">Products</a>
     {% if q.category %}<span>/</span><a href="{{ url_for('products.products_list', category_id=q.category_id) }}">{{ q.category.name or q.category.id }}</a>{% endif %}
   </nav>
-  <span class="mono">{{ q.id }}</span>
-  <span class="muted">{% if q.dynamic_band %}band follows each vendor's median{% else %}band ${{ lo | round | int }}–{{ ('$' ~ (hi | round | int)) if hi is not none else '∞' }}{% endif %}</span>
+  <span class="muted">{% if q.dynamic_band %}band follows each vendor's median{% else %}band {{ lo | money }}–{{ hi | money if hi is not none else '∞' }}{% endif %}</span>
   {% if product.schedules_enabled %}
     <span class="pill pill--ok"><i class="dot"></i>scheduled · {{ product.schedules_enabled }}</span>
   {% else %}

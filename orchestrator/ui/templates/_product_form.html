@@ -80,7 +80,7 @@
           </div>
           <input type="hidden" name="minimum_value" data-field="min" value="{{ q.minimum_value or 0 if edit else 0 }}">
           <input type="hidden" name="maximum_value" data-field="max" value="{{ (q.maximum_value if q.maximum_value is not none else '') if edit else '' }}">
-          {% if s and s.low_min is not none %}<span class="help">Shaded band = observed ${{ s.low_min | round | int }}–${{ s.mean_max | round | int }} across {{ s.observations }} runs.</span>{% endif %}
+          {% if s and s.low_min is not none %}<span class="help">Shaded band = observed {{ s.low_min | money }}–{{ s.mean_max | money }} across {{ s.observations }} runs.</span>{% endif %}
         </div>
       </div>
 
@@ -106,7 +106,7 @@
       <div class="preview">
         <p>Effective filter — query + category</p>
         <div class="kv"><span>Exclude</span><span>{{ phrase_list(q.effective_exclude()) }}</span></div>
-        <div class="kv"><span>Price band</span><span>${{ lo | round | int }} – {{ ('$' ~ (hi | round | int)) if hi is not none else 'no cap' }}
+        <div class="kv"><span>Price band</span><span>{{ lo | money }} – {{ hi | money if hi is not none else 'no cap' }}
           {%- if q.category and (lo != (q.minimum_value or 0) or hi != q.maximum_value) %} <span class="muted">(narrowed by category)</span>{% endif %}</span></div>
       </div>
 

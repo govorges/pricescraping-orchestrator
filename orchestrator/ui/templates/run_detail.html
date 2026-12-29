@@ -3,7 +3,7 @@
 {% set pname = (product.content or product.id) if product else job.query_object_id %}
 {% set vname = vmap[job.vendor_id].name if job.vendor_id in vmap and vmap[job.vendor_id].name else job.vendor_id %}
 {% set CAP = 15 %}
-{% macro money(v) %}{% if v is not none %}${{ '{:,}'.format(v | round | int) }}{% else %}—{% endif %}{% endmacro %}
+{% macro money(v) %}{{ v | money }}{% endmacro %}
 {% macro listing_link(tracked_id, title) -%}
   {% if tracked_id %}<a href="{{ url_for('ui.tracked_listing_detail', tracked_id=tracked_id) }}">{{ title or '(no title)' }}</a>
   {% else %}{{ title or '(no title)' }}{% endif %}
@@ -33,7 +33,7 @@
   {{ status_badge(job.status) }}
   <span class="muted">
     {{ job.created_at.strftime('%b %d, %H:%M') if job.created_at else '—' }} UTC
-    {%- if job.duration_ms is not none %} · {{ '%.1fs' % (job.duration_ms / 1000) }}{% endif %}
+    {%- if job.duration_ms is not none %} · {{ job.duration_ms | duration }}{% endif %}
     {%- if job.node_id %} · node <span class="mono">{{ job.node_id }}</span>{% endif %}
     {%- if job.attempt and job.attempt > 1 %} · attempt {{ job.attempt }}{% endif %}
   </span>
@@ -163,7 +163,7 @@
         {% for d in dropped %}
           <tr>
             <td>{{ d.title or '(no title extracted)' }}</td>
-            <td class="muted">{{ d.reason }}</td>
+            <td class="muted" title="{{ d.reason }}">{{ d.reason | drop_reason }}</td>
           </tr>
         {% else %}
           <tr><td colspan="2" class="muted">nothing was dropped — every listing found was kept</td></tr>

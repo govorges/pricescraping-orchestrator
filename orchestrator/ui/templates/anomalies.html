@@ -2,29 +2,31 @@
 {% from "_macros.html" import hint %}
 {% set base_args = {'status': status, 'kind': kind or none, 'qid': qid or none, 'job': job_id or none} %}
 {% macro aurl() -%}{{ url_for('anomalies.inbox', **dict(base_args, **kwargs)) }}{%- endmacro %}
-{% macro money(v) %}{% if v is not none %}${{ '{:,}'.format(v | round | int) }}{% else %}—{% endif %}{% endmacro %}
+{% macro money(v) %}{{ v | money }}{% endmacro %}
 {% macro sev_dot(s) %}<i class="dot {{ 'crit' if s == 'high' else ('warn' if s == 'med' else 'info') }}"></i>{% endmacro %}
 {% macro pname(id) %}{{ qmap[id].content if id in qmap and qmap[id].content else id }}{% endmacro %}
 {% macro vname(id) %}{{ vmap[id].name if id in vmap and vmap[id].name else id }}{% endmacro %}
 {% macro act(action, label, primary=False) -%}
 <form method="post" action="{{ url_for('anomalies.resolve_anomaly', aid=selected.id) }}" class="inline">
   <input type="hidden" name="action" value="{{ action }}">
-  <input type="hidden" name="next" value="{{ request.full_path }}">
-  <button class="btn sm{{ '' if primary else ' ghost' }}" type="submit">{{ label }}</button>
+  <input type="hidden" name="next" value="{{ aurl(id=next_id, undo=selected.id) if selected.status == 'open' and action != 'rerun' else request.full_path }}">
+  <button data-act="{{ action }}" class="btn sm{{ '' if primary else ' ghost' }}" type="submit">{{ label }}</button>
 </form>
 {%- endmacro %}
 
 {% block title %}Anomalies{% endblock %}
 {% block action %}
+  {% if status == 'open' and rows %}
+  <form class="inline" method="post" action="{{ url_for('anomalies.dismiss_all') }}"
+        onsubmit="return confirm('Dismiss {{ n_listed }} open anomal{{ 'y' if n_listed == 1 else 'ies' }}{{ ' of this type' if kind }}{{ ' for this product' if qid }}? You can reopen them one by one under Reviewed.')">
+    {% for k, v in [('kind', kind), ('qid', qid), ('job', job_id)] if v %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+    <button class="btn ghost" type="submit">Dismiss {{ 'these' if kind or qid or job_id else 'all' }} {{ n_listed }}</button>
+  </form>
+  {% endif %}
   <a class="btn ghost" href="{{ url_for('anomalies.rules_page') }}">Detection rules</a>
 {% endblock %}
 
 {% block body %}
-<p class="pagelead">
-  Checked after every run: listings priced far from the rest, medians that jump or drift, listings that got
-  cheaper, and runs whose data looks broken. Each vendor is only ever compared with itself.
-</p>
-
 <div class="toolbar">
   <div class="filter-chips" role="group" aria-label="Status">
     {% for key, label in [('open', 'Open'), ('reviewed', 'Reviewed')] %}
@@ -50,16 +52,13 @@
   <nav class="anom-list" aria-label="Anomalies">
     {% for a in rows %}
     <a class="anom-item" href="{{ aurl(id=a.id) }}" {{ 'aria-current=true' if selected and a.id == selected.id }}>
-      <span class="anom-meta">{{ sev_dot(a.severity) }}<span class="mono">{{ kind_tags[a.kind] }}</span><span class="when">{{ a.detected_at | reltime }}</span></span>
-      <b>{{ a.title }}</b>
-      <span class="muted">{{ pname(a.query_object_id) }} · {{ vname(a.vendor_id) }}</span>
-      {% if a.status == 'reviewed' %}<span class="pill pill--ok">{{ a.resolution }}</span>{% endif %}
+      <b>{{ sev_dot(a.severity) }} {{ a.title }}</b>
+      <span class="muted"><span>{{ pname(a.query_object_id) }} · {{ vname(a.vendor_id) }}</span>
+        <span>{{ a.resolution if a.status == 'reviewed' else a.detected_at | reltime }}</span></span>
     </a>
     {% else %}
-    <p class="muted" style="padding:16px">
-      {% if status == 'open' %}Nothing to review{{ ' of this type' if kind }}. New runs are checked as they arrive.
-      {% else %}Nothing reviewed yet.{% endif %}
-    </p>
+    <p class="empty"><b>{{ 'Nothing to review' if status == 'open' else 'Nothing reviewed yet' }}</b>
+      {%- if status == 'open' %}New runs are checked as they arrive{{ ', and other types may have some' if kind }}.{% endif %}</p>
     {% endfor %}
   </nav>
 
@@ -118,13 +117,9 @@
       document.addEventListener("DOMContentLoaded", function () {
         var svg = document.getElementById("anomChart");
         var L = {{ evidence.line | tojson }};
-        var fmt = function (iso) { return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" }); };
-        var labels = L.dates.length > 5
-          ? [0, 0.5, 1].map(function (f) { return fmt(L.dates[Math.round(f * (L.dates.length - 1))]); })
-          : L.dates.map(fmt);
         window.registerChart(svg, function () {
-          window.drawLineChart(svg, [{ name: "price", points: L.points, color: "#2f6fed" }],
-            { xlabels: labels, ref: L.ref, refLabel: L.ref_label });
+          window.drawLineChart(svg, [{ name: "price", points: L.points, label: L.label }],
+            { xs: L.dates, ref: L.ref, refLabel: L.ref_label });
         });
       });
       </script>
@@ -189,7 +184,7 @@
               {{ act('hide_listing', 'Hide listing', primary=True) }}
               <form method="post" action="{{ url_for('anomalies.resolve_anomaly', aid=a.id) }}" class="anom-phrase">
                 <input type="hidden" name="action" value="exclude_phrase">
-                <input type="hidden" name="next" value="{{ request.full_path }}">
+                <input type="hidden" name="next" value="{{ aurl(id=next_id) }}">
                 <input name="phrase" required placeholder="phrase, e.g. box only" aria-label="Exclude phrase">
                 <button class="btn ghost sm" type="submit">Exclude phrase</button>
               </form>
@@ -210,7 +205,25 @@
         {% endif %}
       </div>
     </div>
+    {% if status == 'open' %}<p class="keys"><span><kbd>J</kbd><kbd>K</kbd>next, previous</span><span><kbd>E</kbd>dismiss and go on</span></p>{% endif %}
   </section>
   {% endif %}
 </div>
+{% if undo %}
+<div class="toasts" role="status"><form class="flash ok" method="post" action="{{ url_for('anomalies.resolve_anomaly', aid=undo.id) }}">
+  <input type="hidden" name="action" value="reopen"><input type="hidden" name="next" value="{{ aurl(id=undo.id) }}">
+  <span>{{ undo.resolution }}: {{ undo.title }}</span><a href="#" onclick="this.closest('form').submit(); return false">Undo</a><button type="button" data-dismiss aria-label="Close">×</button></form></div>
+{% endif %}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+  var cur = document.querySelector('.anom-item[aria-current]');
+  if (cur) cur.parentNode.scrollTop = cur.offsetTop - cur.parentNode.clientHeight / 3;
+  document.addEventListener("keydown", function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || document.querySelector("dialog[open]")) return;
+    var to = { j: cur && cur.nextElementSibling, k: cur && cur.previousElementSibling }[e.key];
+    if (to && to.href) location.replace(to.href);
+    if (e.key === "e") { var b = document.querySelector('[data-act="dismiss"]') || document.querySelector('[data-act="confirm"]'); if (b) b.click(); }
+  });
+});
+</script>
 {% endblock %}

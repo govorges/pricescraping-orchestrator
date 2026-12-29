@@ -137,7 +137,6 @@ def test_broken_looking_run_is_flagged_and_left_out_of_trends(client):
     """A run keeping 1 listing where 30 is normal is a health anomaly; by default the run is left out of trends,
     so it doesn't count toward product prices or against listings' 'still for sale' status."""
     from orchestrator.ui.insights import _leaderboard
-    from orchestrator.ui.views import _run_times_by_vendor
 
     for n in range(1, 4):
         _run(client, n, NORMAL, kept=30, found=32)
@@ -147,7 +146,6 @@ def test_broken_looking_run_is_flagged_and_left_out_of_trends(client):
     with session_scope() as db:
         broken = db.query(PriceObservation).filter_by(job_id="run-4").one()
         assert broken.excluded is True
-        assert broken.observed_at not in _run_times_by_vendor(db, QID)["usa_ebay"]
         db.add(QueryObject(id=QID, content="RTX 5090"))
         db.flush()
         row = next(r for r in _leaderboard(db) if r["id"] == QID)

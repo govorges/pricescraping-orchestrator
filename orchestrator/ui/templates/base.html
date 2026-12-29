@@ -7,27 +7,26 @@
   <script>try{var t=localStorage.getItem("pso-theme");if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}</script>
   <meta name="color-scheme" content="dark light">
   <style>
-    /* Paint the right background before app.css (and the render-blocking font
-       request ahead of it) finish loading, so a full-page navigation doesn't
+    /* Paint the right background before app.css finishes loading, so a full-page navigation doesn't
        flash the browser's default white between pages. */
     html { background-color: #0a0e18; }
     html[data-theme="light"] { background-color: #eef1f6; }
   </style>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet"
-        href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap">
+  <link rel="preload" href="{{ url_for('ui.static', filename='fonts/ubuntu-400.woff2') }}" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="{{ url_for('ui.static', filename='app.css') }}">
   <script src="{{ url_for('ui.static', filename='htmx.min.js') }}" defer></script>
   <script src="{{ url_for('ui.static', filename='app.js') }}" defer></script>
   <script src="{{ url_for('ui.static', filename='vendor-form.js') }}" defer></script>
-  <script src="{{ url_for('ui.static', filename='node-form.js') }}" defer></script>
 </head>
 <body>
 {% set page = request.path %}
 <div class="app">
-  <aside class="sidebar">
+  <a class="skip" href="#main">Skip to content</a>
+  <aside class="sidebar" id="sidebar">
     <div class="brand"><b>pricescraping</b><span>orchestrator</span></div>
+    <button type="button" class="quick" data-palette>
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg> Jump to… <kbd>Ctrl K</kbd>
+    </button>
     <nav class="nav">
       <div class="nav-group">
         <a href="{{ url_for('ui.dashboard') }}" {{ 'aria-current=page' if page == '/' }}>
@@ -87,18 +86,20 @@
 
   <div class="canvas">
     <header class="topbar">
+      <button type="button" class="icon-btn menu-btn" data-menu aria-label="Menu" aria-controls="sidebar" aria-expanded="false">
+        <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
       <h1>{% block heading %}{{ self.title() }}{% endblock %}</h1>
       <div class="spacer"></div>
       {% block topbar_extra %}{% endblock %}
       <button class="icon-btn" onclick="toggleTheme()" title="Toggle light / dark" aria-label="Toggle theme">
         <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
       </button>
-      <span class="env">provider · {{ provider }}</span>
       {% block action %}{% endblock %}
     </header>
-    <main>
+    <main id="main">
       {% with messages = get_flashed_messages(with_categories=true) %}
-        {% for cat, msg in messages %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
+        {% if messages %}<div class="toasts" role="status">{% for cat, msg in messages %}<div class="flash {{ cat }}"><span>{{ msg }}</span><button type="button" aria-label="Dismiss" data-dismiss>×</button></div>{% endfor %}</div>{% endif %}
       {% endwith %}
       {% block body %}{% endblock %}
     </main>
@@ -106,6 +107,11 @@
 </div>
 
 <div class="scrim" id="scrim" hidden></div>
+<dialog class="palette" id="palette" aria-label="Jump to" data-src="{{ url_for('ui.palette') }}">
+  <input type="text" placeholder="Product, vendor or page…" aria-label="Search" autocomplete="off" spellcheck="false"
+         role="combobox" aria-expanded="true" aria-controls="palette-list">
+  <ul id="palette-list" role="listbox"></ul>
+</dialog>
 {% block slideovers %}{% endblock %}
 </body>
 </html>

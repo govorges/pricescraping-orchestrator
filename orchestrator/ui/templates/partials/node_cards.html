@@ -1,6 +1,6 @@
 {% from "_macros.html" import node_capacity_card %}
 <div class="nodegrid" id="nodes-grid"
-     hx-get="{{ url_for('ui.partial_node_cards') }}" hx-trigger="every 8s" hx-swap="outerHTML">
+     hx-get="{{ url_for('ui.partial_node_cards') }}" hx-trigger="every 8s [pollOk('nodes-grid')]" hx-swap="outerHTML">
   {% for n in nodes %}{{ node_capacity_card(n, jobs_per_min=jobs_per_min.get(n.id)) }}
   {% else %}
   <div class="node add" style="grid-column: 1 / -1">

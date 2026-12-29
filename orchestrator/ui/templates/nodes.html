@@ -9,7 +9,7 @@
 
 {% block body %}
 <p class="envline">
-  Every replica joins consumer group <span class="kv"><b>{{ settings.consumer_group }}</b></span>
+  Managed through <span class="kv"><b>{{ settings.provider }}</b></span>. Every replica joins consumer group <span class="kv"><b>{{ settings.consumer_group }}</b></span>
   on <span class="kv"><b>{{ settings.job_stream }}</b></span>
   and reports to <span class="kv">ORCHESTRATOR_BASE_URL <b>{{ settings.worker_env_orchestrator_base_url }}</b></span>
 </p>

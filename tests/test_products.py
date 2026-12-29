@@ -43,11 +43,10 @@ def test_products_list_shows_schedule_state(client):
 
 
 def test_products_list_preselects_category_filter(client):
-    """?category_id= (used by the Categories page and the old /insights redirect) preselects that category chip."""
+    """?category_id= (used by the Categories page and the old /insights redirect) preselects that category."""
     _seed()
     html = client.get("/products?category_id=gpu").get_data(as_text=True)
-    assert 'data-cat="gpu" aria-pressed="true"' in html
-    assert 'data-cat="" aria-pressed="false"' in html
+    assert '<option value="gpu" selected>' in html
 
 
 def test_product_tabs_render_and_mark_the_current_one(client):
