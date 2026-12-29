@@ -8,7 +8,7 @@
 {% if view.running %}{{ ui.post(url_for('fleet.provision_stop', op_id=view.op.id), 'Stopping…' if view.op.cancel_requested else 'Stop', 'btn danger', confirm='Stop, and remove anything created so far?' if view.kind == 'add' else 'Stop? Workers already replaced stay on the new image.') }}{% endif %}
 {% endblock %}
 {% block body %}
-<div class="cols" style="flex-wrap:wrap-reverse">
+<div class="cols" style="flex-wrap:wrap-reverse;align-items:flex-end">
   <aside class="rail" style="flex:1 1 300px">
     <section class="sec">
       <div class="sec-head"><h2>{{ 'What is being added' if view.kind == 'add' else 'What is being updated' }}</h2></div>

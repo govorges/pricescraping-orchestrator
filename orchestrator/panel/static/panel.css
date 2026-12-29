@@ -267,3 +267,7 @@ svg.bars g:hover .slot { fill: var(--fill); }
 .rvrow-head { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .rvrow-head .grow { flex: 1 1 240px; min-width: 0; }
 .rvrow-body { flex: 1 1 320px; min-width: 0; display: grid; gap: 2px; font-size: 14px; }
+
+/* a right-aligned column followed by a left-aligned one needs air between them */
+.t .r + td:not(.r), .t .r + th:not(.r) { padding-left: 20px; }
+.kv dd { min-width: 0; overflow-wrap: anywhere; } .kv dd .state { flex-wrap: wrap; }

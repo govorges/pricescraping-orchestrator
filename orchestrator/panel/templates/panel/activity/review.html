@@ -13,6 +13,7 @@
 {% block body %}
 <div class="cols">
   <div class="main">
+    {% if view == 'open' %}{% include "panel/_review_bar.html" %}{% endif %}
     <div class="row">
       <div class="pills" aria-label="Open or reviewed">
         <a class="pill{{ ' on' if view == 'open' }}" href="{{ here_with(kind if kind in ('outlier', 'move', 'cut', 'target', 'health') else '', product, 'open') }}"{% if view == 'open' %} aria-current="true"{% endif %}>Open</a>

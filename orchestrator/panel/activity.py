@@ -48,6 +48,7 @@ def _tabs(current: str) -> list[tuple]:
         ("To review", url_for("activity.review"), shell.status()["attention"], current == "review"),
         ("Schedules", url_for("activity.schedules"), _schedule_count(), current == "schedules"),
         ("Detection rules", url_for("activity.rules"), None, current == "rules"),
+        ("Claude's reviews", url_for("panel.reviews"), None, False),
     ]
 
 
