@@ -1,0 +1,30 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}{{ view.title }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Fleet', url_for('fleet.index')), (view.title, none)]) }}{% endblock %}
+{% block lead %}Started {{ ui.when(view.began) }} through {{ view.provider }}. {% if view.running %}It carries on if you leave this page.{% endif %}{% endblock %}
+{% block actions %}
+<a class="btn" href="{{ url_for('fleet.index') }}">Back to Fleet</a>
+{% if view.running %}{{ ui.post(url_for('fleet.provision_stop', op_id=view.op.id), 'Stopping…' if view.op.cancel_requested else 'Stop', 'btn danger', confirm='Stop, and remove anything created so far?' if view.kind == 'add' else 'Stop? Workers already replaced stay on the new image.') }}{% endif %}
+{% endblock %}
+{% block body %}
+<div class="cols" style="flex-wrap:wrap-reverse">
+  <aside class="rail" style="flex:1 1 300px">
+    <section class="sec">
+      <div class="sec-head"><h2>{{ 'What is being added' if view.kind == 'add' else 'What is being updated' }}</h2></div>
+      <dl class="kv">
+        {% if view.spec.target %}<dt>Machine</dt><dd>{{ view.spec.target }}</dd>{% endif %}
+        <dt>Name</dt><dd>{% if view.op.node_id %}{{ view.op.node_id }}{% else %}<span class="lbl">chosen when it is created</span>{% endif %}</dd>
+        {% if view.kind == 'add' %}<dt>Workers</dt><dd>{{ view.replicas }}</dd>{% endif %}
+        <dt>Image</dt><dd class="mono">{{ view.spec.image or 'the one it runs now' }}</dd>
+        {% if view.kind == 'add' %}
+        <dt>Memory each</dt><dd>{% if view.spec.memory_mb %}{{ (view.spec.memory_mb * 1048576) | size }}{% else %}No limit{% endif %}</dd>
+        <dt>Cores each</dt><dd>{{ view.spec.cpu or 'No limit' }}</dd>
+        {% if view.spec.refresh_image %}<dt>Pull</dt><dd>Even if the machine has the image</dd>{% endif %}
+        {% endif %}
+      </dl>
+    </section>
+  </aside>
+  {% include "panel/fleet/_progress.html" %}
+</div>
+{% endblock %}

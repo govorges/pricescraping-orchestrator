@@ -14,7 +14,7 @@ containers with that ``node_id`` equal to N".
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from orchestrator.logging import get_logger
 from orchestrator.provisioning.base import (
@@ -37,6 +37,20 @@ from orchestrator.provisioning.progress import (
 from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.provisioning.local")
+
+def _up_for(started_at: str) -> str:
+    """Docker's "Up 3 days", from a container's start time; the SDK only gives the time."""
+    try:
+        began = datetime.fromisoformat(started_at.replace("Z", "+00:00")[:26] + "+00:00" if "." in started_at else started_at.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    minutes = int((datetime.now(timezone.utc) - began).total_seconds() // 60)
+    for size, word in ((1440, "day"), (60, "hour"), (1, "minute")):
+        if minutes >= size:
+            n = minutes // size
+            return f"Up {n} {word}{'s' if n != 1 else ''}"
+    return "Up less than a minute"
+
 
 _MANAGED = "orchestrator.managed"
 _NODE_ID = "orchestrator.node_id"
@@ -262,8 +276,8 @@ class LocalProvider(Provisioner):
         for c in sorted(self._all_managed(), key=lambda c: c.name):
             attrs = getattr(c, "attrs", None) or {}
             w = WorkerContainer(
-                node_id=c.labels.get(_NODE_ID, "unknown"), name=c.name, machine=machine,
-                state=getattr(c, "status", ""), since=(attrs.get("State") or {}).get("StartedAt", ""),
+                node_id=c.labels.get(_NODE_ID, "unknown"), name=c.name, id=getattr(c, "id", "") or "", machine=machine,
+                state=getattr(c, "status", ""), since=_up_for((attrs.get("State") or {}).get("StartedAt", "")),
                 image=c.image.tags[0] if c.image.tags else "",
             )
             if w.state == "running" and hasattr(c, "stats"):

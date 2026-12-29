@@ -1,0 +1,137 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% set meta = config.get('metadata') or {} %}{% set url = config.get('url') or {} %}{% set paging = url.get('pagination') or {} %}
+{% block title %}{{ (vendor.name or vendor.identifier) if vendor else 'Add a vendor' }}{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Fleet', url_for('fleet.index')), ('Vendor setup', url_for('fleet.vendors')), ((vendor.name or vendor.identifier) if vendor else 'Add a vendor', none)]) }}{% endblock %}
+{% block lead %}{% if vendor %}{{ 'On' if vendor.enabled else 'Paused: its schedules are skipped' }} · id <span class="mono">{{ vendor.identifier }}</span>{% else %}Where the shop's search page is, and how to read a page of results.{% endif %}{% endblock %}
+{% block actions %}
+{% if vendor %}
+<a class="btn" href="{{ url_for('activity.timeline', vendor=vendor.identifier) }}">Its runs</a>
+{{ ui.post(url_for('fleet.toggle_vendor', identifier=vendor.identifier), 'Pause' if vendor.enabled else 'Turn on', 'btn') }}
+{% endif %}
+{% endblock %}
+
+{% macro field_row(i, f) %}
+<tr>
+  <td><input type="hidden" name="field" value="{{ i }}"><input class="in" name="field_name_{{ i }}" value="{{ f.name }}" placeholder="title" aria-label="Field name"></td>
+  <td><input class="in mono" name="field_css_{{ i }}" value="{{ f.css }}" placeholder=".s-card__title" aria-label="CSS selector" spellcheck="false"></td>
+  <td><select class="in" name="field_type_{{ i }}" aria-label="How it is read">{% for value, label in field_types %}<option value="{{ value }}"{% if value == f.type %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></td>
+  <td><label class="check"><input type="checkbox" name="field_required_{{ i }}"{% if f.required %} checked{% endif %}><span class="sr">Required</span></label></td>
+  <td><label class="check"><input type="checkbox" name="field_ignore_{{ i }}"{% if f.ignore %} checked{% endif %}><span class="sr">Left out of phrase matching</span></label></td>
+  <td><button type="button" class="btn sm" data-remove-row aria-label="Remove this field">Remove</button></td>
+</tr>
+{% endmacro %}
+
+{% block body %}
+<div class="cols">
+  <form class="main form" method="post" action="{{ url_for('fleet.update_vendor', identifier=vendor.identifier) if vendor else url_for('fleet.create_vendor') }}" style="max-width:none">
+    {% if items %}<div>{{ ui.look(items, boxed=True) }}</div>{% endif %}
+    <fieldset>
+      <legend>The shop</legend>
+      <div class="pair">
+        {% if not vendor %}
+        <label class="fld">Id<input name="identifier" required pattern="[a-z0-9_]+" placeholder="usa_ebay" autocomplete="off">
+          <span class="hint">Lower-case letters, digits and underscores. It cannot be changed later.</span></label>
+        {% endif %}
+        <label class="fld">Name<input name="name" value="{{ vendor.name if vendor else '' }}" placeholder="eBay US"></label>
+        <label class="fld">Homepage<input name="homepage" value="{{ meta.get('homepage', '') }}" placeholder="https://www.ebay.com"></label>
+        <label class="fld">Brand colour<input name="color" value="{{ meta.get('color', '') }}" placeholder="#e53238"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="enabled"{% if not vendor or vendor.enabled %} checked{% endif %}> Search this vendor when its schedules come up</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Where to search</legend>
+      <label class="fld">Search address, up to the search words
+        <input class="mono" name="url_start" value="{{ url.get('start', '') }}" required placeholder="https://www.ebay.com/sch/i.html?_nkw=" spellcheck="false">
+        <span class="hint">The product's search words are put right after this.</span></label>
+      <label class="fld">Rest of the address
+        <input class="mono" name="url_end" value="{{ url.get('end', '') }}" placeholder="&_sop=15" spellcheck="false">
+        <span class="hint">Added after the search words: sorting, filters and the like.</span></label>
+      <div class="pair">
+        <label class="fld">Page parameter<input class="mono" name="page_param" value="{{ paging.get('param', '') }}" placeholder="_pgn" spellcheck="false">
+          <span class="hint">Leave empty if only the first page is ever read.</span></label>
+        <label class="fld">First page is<input type="number" name="page_start" value="{{ paging.get('start', 1) }}"></label>
+        <label class="fld">Added per page<input type="number" name="page_step" min="1" value="{{ paging.get('step', 1) }}"></label>
+      </div>
+      <label class="fld">Address to visit first
+        <input class="mono" name="preload" value="{{ config.get('preload') or '' }}" placeholder="none" spellcheck="false">
+        <span class="hint">For shops that need a cookie or a consent page before searching.</span></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>How to read a page of results</legend>
+      <label class="fld">One listing
+        <input class="mono" name="listings" value="{{ (config.get('selectors') or {}).get('listings', '') }}" required placeholder="ul.srp-results li.s-item" spellcheck="false">
+        <span class="hint">A CSS selector that matches each listing on the page once.</span></label>
+      <div>
+        <div class="scroll">
+          <table class="t" id="fields">
+            <thead><tr><th scope="col">Field</th><th scope="col">CSS selector, inside a listing</th><th scope="col">Read as</th>
+              <th scope="col" title="A listing without it is left out">Required</th><th scope="col" title="Its text is not searched for the product's phrases">Not matched</th><th scope="col"><span class="sr">Remove</span></th></tr></thead>
+            <tbody>
+              {% for f in fields %}{{ field_row(loop.index0, f) }}{% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <template id="field-row">{{ field_row('__n__', {'name': '', 'css': '', 'type': 'text', 'required': false, 'ignore': false}) }}</template>
+        <div class="row" style="margin-top:10px"><button type="button" class="btn sm" data-add-row="#field-row" data-into="#fields tbody">Add a field</button>
+          <span class="lbl">A listing with no price is always left out.</span></div>
+      </div>
+      <label class="fld">Text to remove from every field<textarea name="strip_phrases" placeholder="one per line">{{ (config.get('strip_phrases') or []) | join('\n') }}</textarea></label>
+      <div class="pair">
+        <label class="fld">Text that means "blocked"<textarea name="challenge_markers" placeholder="one per line">{{ (config.get('challenge_markers') or []) | join('\n') }}</textarea>
+          <span class="hint">Seen on the page, the run is retried and then reported as blocked.</span></label>
+        <label class="fld">Text that means "no results"<textarea name="no_results_markers" placeholder="one per line">{{ (config.get('no_results_markers') or []) | join('\n') }}</textarea>
+          <span class="hint">Without a match, an empty page counts as a failure.</span></label>
+      </div>
+    </fieldset>
+
+    <details>
+      <summary>Paste the whole setup as JSON instead</summary>
+      <label class="fld" style="margin-top:8px">Setup as JSON
+        <textarea class="mono" name="config_json" style="min-height:200px" spellcheck="false" placeholder="Leave empty to use the form above"></textarea>
+        <span class="hint">If this box has anything in it, it replaces everything above.{% if vendor %} The current setup is shown below for copying.{% endif %}</span></label>
+      {% if vendor %}<pre class="log" style="margin-top:8px">{{ config | tojson(indent=2) }}</pre>{% endif %}
+    </details>
+
+    <div class="foot">
+      <button class="btn pri" type="submit">{{ 'Save changes' if vendor else 'Add the vendor' }}</button>
+      <a class="btn" href="{{ url_for('fleet.vendors') }}">Cancel</a>
+    </div>
+  </form>
+
+  {% if vendor %}
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>How it is doing</h2></div>
+      {% if health and health.week %}
+      <dl class="kv">
+        <dt>Last 7 days</dt><dd><b class="num">{{ (100 * health.week_good / health.week) | round | int }}%</b> of {{ health.week }} runs brought prices</dd>
+        <dt>Last 24 hours</dt><dd>{{ health.today }} run{{ 's' if health.today != 1 }}{% if health.today_bad %}, <span class="crit">{{ health.today_bad }} failed</span>{% endif %}</dd>
+        <dt>Average run</dt><dd>{{ health.avg_ms | duration }}</dd>
+        <dt>Last prices</dt><dd>{{ health.last_good | ago }}</dd>
+      </dl>
+      {% else %}<p class="lbl">No runs in the last 7 days.</p>{% endif %}
+      {% if errors %}
+      <div style="margin-top:14px"><div class="lbl">What went wrong, last 7 days</div>
+        {% for kind, n, last in errors %}<div class="line"><span class="grow">{{ 'Blocked by the shop' if kind == 'ChallengePage' else (kind or 'Unknown') }}</span><span class="lbl">{{ n }} run{{ 's' if n != 1 }} · last {{ last | ago }}</span></div>{% endfor %}
+      </div>
+      {% endif %}
+    </section>
+    <section class="sec">
+      <div class="sec-head"><h2>Latest runs</h2><a class="more" href="{{ url_for('activity.timeline', vendor=vendor.identifier) }}">All</a></div>
+      {% for r in runs %}
+      <a class="line" href="{{ url_for('activity.run', job_id=r.id) }}"><i class="dot {{ r.level }}"></i>
+        <div class="grow"><b>{{ pname(r.job.query_object_id) }}</b><div class="lbl">{{ r.status }} · {{ r.result }}</div></div><span class="lbl">{{ r.at | ago }}</span></a>
+      {% else %}<p class="lbl">It has not been searched yet.</p>{% endfor %}
+    </section>
+    <section class="sec">
+      <div class="sec-head"><h2>Delete</h2></div>
+      <p class="lbl" style="margin-bottom:10px">Deleting a vendor deletes its schedules too. Prices already collected stay.</p>
+      {{ ui.post(url_for('fleet.delete_vendor', identifier=vendor.identifier), 'Delete the vendor', 'btn danger', confirm='Delete ' ~ (vendor.name or vendor.identifier) ~ ' and its schedules?', next=url_for('fleet.vendors')) }}
+    </section>
+  </aside>
+  {% endif %}
+</div>
+{% endblock %}

@@ -77,6 +77,7 @@ class WorkerContainer:
 
     node_id: str
     name: str
+    id: str = ""  # Docker's; its first 12 characters are the hostname, which a worker reports in under
     machine: str = ""
     state: str = ""  # Docker's: running, exited, restarting, ...
     since: str = ""  # Docker's own words, e.g. "Up 3 days"

@@ -214,7 +214,39 @@
     });
   }
 
-  function refresh(scope) { localTimes(scope); drawCharts(scope); }
+  /* Rows added to and removed from a form table: <button data-add-row="#template" data-into="selector">
+     clones the template, replacing __n__ with a number no other row has; <button data-remove-row>. */
+  document.addEventListener("click", function (e) {
+    var add = e.target.closest("[data-add-row]"), remove = e.target.closest("[data-remove-row]");
+    if (add) {
+      var tpl = $(add.dataset.addRow), into = $(add.dataset.into);
+      if (!tpl || !into) return;
+      var holder = document.createElement("tbody");
+      holder.innerHTML = tpl.innerHTML.replace(/__n__/g, "n" + Date.now());
+      var row = holder.firstElementChild;
+      into.appendChild(row);
+      var first = row.querySelector("input:not([type=hidden])");
+      if (first) first.focus();
+    } else if (remove) {
+      var gone = remove.closest("tr");
+      if (gone) gone.remove();
+    }
+  });
+
+  /* A part of the page that redraws itself keeps the <details> the reader opened. */
+  var opened = {};
+  document.addEventListener("toggle", function (e) {
+    if (e.target.id && e.target.tagName === "DETAILS") opened[e.target.id] = e.target.open;
+  }, true);
+  function keepOpen(scope) {
+    Object.keys(opened).forEach(function (id) {
+      var d = document.getElementById(id);
+      if (d && (scope === document || scope.contains(d) || scope === d) && d.open !== opened[id]) d.open = opened[id];
+    });
+  }
+
+  function refresh(scope) { localTimes(scope); drawCharts(scope); keepOpen(scope); }
   document.addEventListener("DOMContentLoaded", function () { refresh(document); });
-  document.addEventListener("htmx:afterSwap", function (e) { refresh(e.target); });
+  /* outerHTML swaps replace the target itself, so look at what was put in its place */
+  document.addEventListener("htmx:afterSettle", function (e) { refresh(e.target && e.target.isConnected ? e.target : document); });
 })();

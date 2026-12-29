@@ -1,0 +1,70 @@
+{% import "panel/_parts.html" as ui %}
+<div class="main" id="progress"{% if view.running %} hx-get="{{ url_for('fleet.provision_progress', op_id=view.op.id) }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %} data-status="{{ view.status }}">
+  <div>
+    <div class="row" style="align-items:baseline"><b class="num" style="font-size:24px">{{ view.headline }}</b>
+      <span class="lbl">{{ view.elapsed | span }}{{ ' so far' if view.running else ' in all' }}</span></div>
+    <div class="seg" role="img" aria-label="{{ view.headline }}">
+      {% for s in view.steps %}<div class="bar {{ s.state }}" title="{{ s.title }}: {{ s.word }}"><i style="width:{{ s.fill }}%"></i></div>{% endfor %}
+    </div>
+  </div>
+
+  {% if view.status == 'done' %}
+  <div class="notice"><i class="dot ok"></i><div class="body"><b>{{ view.headline }}</b>
+    <div class="lbl">{% if view.kind == 'add' %}{{ view.op.node_id }} is part of the fleet now.{% else %}{{ view.op.node_id }} runs the image as it is in the registry now.{% endif %}</div></div>
+    <a class="btn pri" href="{{ url_for('fleet.index') }}#node-{{ view.op.node_id }}">See it in Fleet</a></div>
+  {% elif view.status == 'unconfirmed' %}
+  <div class="notice"><i class="dot warn"></i><div class="body"><b>{{ view.op.error }}</b>
+    <div class="lbl">The containers were left running. A worker reports in as soon as it reaches the queue, so this usually means it cannot: check the Redis address workers are given. Their last lines are below.</div></div>
+    <a class="btn" href="{{ url_for('fleet.index') }}#node-{{ view.op.node_id }}">See it in Fleet</a>
+    {{ ui.post(url_for('fleet.remove', node_id=view.op.node_id), 'Remove these workers', 'btn danger', confirm='Remove ' ~ view.op.node_id ~ ' and stop its workers?', next=url_for('fleet.index')) }}</div>
+  {% elif view.status in ('failed', 'interrupted') %}
+  <div class="notice"><i class="dot crit"></i><div class="body"><b>{{ view.headline }}</b><div class="lbl" style="white-space:pre-wrap">{{ view.op.error }}</div>
+    {% if view.kind == 'add' and view.status == 'failed' %}<div class="lbl">Nothing was left behind on the machine.</div>{% endif %}</div>
+    {{ ui.post(url_for('fleet.provision_again', op_id=view.op.id), 'Try again', 'btn pri') }}</div>
+  {% elif view.status == 'canceled' %}
+  <div class="notice"><i class="dot idle"></i><div class="body"><b>Stopped on request</b>
+    <div class="lbl">{% if view.kind == 'add' %}Anything that had been created was removed again.{% else %}Workers already replaced stay on the new image; the rest were not touched.{% endif %}</div></div>
+    {{ ui.post(url_for('fleet.provision_again', op_id=view.op.id), 'Start it again', 'btn') }}</div>
+  {% endif %}
+
+  <ol class="steps">
+    {% for s in view.steps %}
+    <li class="step {{ s.state }}">
+      <span class="mark" aria-hidden="true">{{ s.mark }}</span>
+      <div class="grow"><b>{{ s.title }}</b> <span class="lbl">{{ s.word }}</span>{% if s.detail %}<div class="lbl">{{ s.detail }}</div>{% endif %}</div>
+      <span class="lbl">{% if s.took is not none and s.state != 'skipped' %}{{ s.took | span }}{% endif %}</span>
+      {% if s.pull %}{% set p = s.pull %}
+      <div class="pull">
+        <div class="figs">
+          <div class="fig"><b>{{ p.ready }} <small>of {{ p.count }}</small></b><span>layers ready</span></div>
+          <div class="fig"><b>{{ p.bytes_done | size }}</b><span>downloaded{% if p.bytes_known %} of {{ 'at least ' if not p.all_sized }}{{ p.bytes_known | size }}{% endif %}</span></div>
+          {% if s.state == 'running' %}
+          <div class="fig"><b>{% if p.speed %}{{ p.speed | size }}/s{% else %}—{% endif %}</b><span>over the last 10 seconds</span></div>
+          <div class="fig"><b>{% if p.seconds_left is not none %}{{ 'about ' if p.all_sized else 'over ' }}{{ p.seconds_left | span }}{% else %}—{% endif %}</b><span>{% if p.bytes_done >= p.bytes_known and p.all_sized %}left to unpack{% else %}of downloading left{% endif %}</span></div>
+          {% endif %}
+        </div>
+        {% for l in p.layers %}
+        <div class="lay"><span class="mono">{{ l.id }}</span><span>{{ l.state }}</span><div class="bar"><i style="width:{{ l.pct }}%"></i></div><span class="lbl">{{ l.size | size if l.size else '' }}</span></div>
+        {% endfor %}
+        {% if s.state == 'running' and not p.all_sized %}
+        <p class="lbl">Docker only says how big a layer is once it starts downloading it, so the total and the time left grow until every layer has started.</p>
+        {% endif %}
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+
+  {% if view.lines %}
+  <details id="docker-said">
+    <summary>What Docker said, word for word</summary>
+    <pre class="log">{{ view.lines | join('\n') }}</pre>
+  </details>
+  {% endif %}
+  {% if view.log %}
+  <details id="op-log"{% if view.status == 'unconfirmed' %} open{% endif %}>
+    <summary>{{ 'What the workers last wrote' if view.status == 'unconfirmed' else 'Notes from this run' }}</summary>
+    <pre class="log">{{ view.log | join('\n') }}</pre>
+  </details>
+  {% endif %}
+</div>

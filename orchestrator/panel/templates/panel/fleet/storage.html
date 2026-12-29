@@ -1,0 +1,68 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}Fleet{% endblock %}
+{% block lead %}Everything collected is kept in one database: {{ 'a SQLite file' if facts.dialect == 'sqlite' else facts.dialect | capitalize }}{% if info.path %} at <span class="mono">{{ info.path }}</span>{% endif %}.{% endblock %}
+{% block actions %}{% if facts.can_backup %}{{ ui.post(url_for('fleet.backup'), 'Back up now', 'btn pri') }}{% endif %}{% endblock %}
+{% block tabs %}{{ ui.tabs(tabs, 'Views of the fleet') }}{% endblock %}
+{% block body %}
+<div class="cols">
+  <div class="main">
+    <div class="figs">
+      <div class="fig"><b>{{ facts.size | size if facts.size is not none else '—' }}</b><span>database size</span></div>
+      <div class="fig"><b>{{ '{:,}'.format(facts.points) }}</b><span>price points, kept for good</span></div>
+      <div class="fig"><b>{{ '{:,}'.format(facts.runs) }}</b><span>run records{% if facts.retention_days %}, pruned after {{ facts.retention_days }} days{% endif %}</span></div>
+      <div class="fig"><b>{% if facts.last_backup %}{{ facts.last_backup | ago }}{% else %}Never{% endif %}</b><span>last backup</span></div>
+    </div>
+
+    <section class="sec">
+      <div class="sec-head"><h2>Backups</h2><span class="lbl">copies of the whole database, taken while it runs</span></div>
+      {% if not facts.can_backup %}
+      <p class="lbl">Backups from here work for a SQLite database only. Back this one up with the database's own tools.</p>
+      {% elif backups %}
+      <div class="scroll"><table class="t">
+        <thead><tr><th scope="col">File</th><th scope="col">Taken</th><th scope="col" class="r">Size</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+        <tbody>
+          {% for b in backups %}
+          <tr><th scope="row" class="mono">{{ b.name }}</th><td>{{ ui.when(b.created_at) }} <span class="lbl">· {{ b.created_at | ago }}</span></td><td class="r">{{ b.size_bytes | size }}</td>
+            <td class="r"><div class="actions" style="justify-content:flex-end"><a class="btn sm" href="{{ url_for('fleet.download_backup', name=b.name) }}">Download</a>
+              {{ ui.post(url_for('fleet.delete_backup', name=b.name), 'Delete', 'btn sm danger', confirm='Delete the backup ' ~ b.name ~ '?') }}</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      {% call ui.empty('No backups yet', 'A backup is a full copy you can download and keep somewhere else.') %}{{ ui.post(url_for('fleet.backup'), 'Back up now', 'btn pri') }}{% endcall %}
+      {% endif %}
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h2>What is stored</h2></div>
+      <div class="scroll"><table class="t">
+        <thead><tr><th scope="col">Kind of record</th><th scope="col" class="r">Rows</th><th scope="col">Kept</th></tr></thead>
+        <tbody>
+          {% for c in counts %}
+          <tr><th scope="row">{{ table_words.get(c.table, c.table) }}</th><td class="r num">{{ '{:,}'.format(c.rows) }}</td><td>{{ kind_words.get(c.kind, c.kind) }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+    </section>
+  </div>
+
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>Delete old run records</h2></div>
+      <p class="lbl">Removes run records and their per-run summaries and listings older than the age you give. Tracked listings and their price history are never deleted.</p>
+      <form class="form" method="post" action="{{ url_for('fleet.prune') }}" style="margin-top:12px">
+        <label class="fld">Older than, in days<input type="number" name="older_than_days" min="{{ min_purge_days }}" value="90" required></label>
+        <div class="foot"><button class="btn danger" type="submit" data-confirm="Delete run records older than that? This cannot be undone.">Delete them</button></div>
+      </form>
+    </section>
+    {% if facts.can_backup %}
+    <section class="sec">
+      <div class="sec-head"><h2>Compact the file</h2></div>
+      <p class="lbl" style="margin-bottom:10px">After deleting, the file keeps its size until it is compacted. It takes a moment and blocks writes while it runs.</p>
+      {{ ui.post(url_for('fleet.tidy'), 'Compact now', 'btn') }}
+    </section>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

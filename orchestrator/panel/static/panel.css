@@ -220,3 +220,36 @@ dialog.palette li span { color: var(--soft); font-size: 14px; } dialog.palette l
   .t.stack-sm th, .t.stack-sm td { border: 0; padding: 3px 0; text-align: left; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---- fleet ---- */
+.secs { display: flex; flex-direction: column; gap: 30px; min-width: 0; }
+.in.sm { min-height: 36px; padding: 4px 8px; width: 76px; font-size: 15px; }
+.t .in { min-width: 120px; }
+.t tr.grp th { padding-top: 18px; font-weight: 400; background: none; }
+.t tbody + tbody tr.grp th { border-top: 1px solid var(--line); }
+.t tbody tr.grp + tr th, .t tbody tr.grp + tr td { border-top: 0; }
+svg.bars { display: block; width: 100%; height: 44px; }
+svg.bars .slot { fill: transparent; } svg.bars .good { fill: var(--ink); } svg.bars .bad { fill: var(--crit); }
+svg.bars g:hover .slot { fill: var(--fill); }
+
+/* ---- an operation's progress ---- */
+.seg { display: flex; gap: 4px; margin-top: 12px; }
+.seg .bar { flex: 1; }
+.seg .bar.failed > i, .seg .bar.canceled > i { background: var(--crit); }
+.seg .bar.warn > i { background: var(--warn); }
+.steps { list-style: none; margin: 0; padding: 0; }
+.step { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 14px; padding: 14px 0; border-top: 1px solid var(--line); }
+.step:last-child { border-bottom: 1px solid var(--line); }
+.step .mark { width: 26px; height: 26px; flex: none; border-radius: 50%; border: 2px solid var(--line); display: inline-flex; align-items: center; justify-content: center; font: 700 14px var(--display); }
+.step.done .mark { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.step.running .mark { border-color: var(--ink); }
+.step.failed .mark, .step.canceled .mark { border-color: var(--crit); color: var(--crit); }
+.step.warn .mark { border-color: var(--warn); color: var(--warn); }
+.step.waiting, .step.skipped { color: var(--soft); }
+.step .pull { flex: 1 1 100%; margin-left: 40px; background: var(--fill); border-radius: 12px; padding: 4px 16px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.step .pull .figs { border-top: 0; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
+.step .pull .fig b { font-size: 26px; }
+.step .pull .bar { background: var(--bg); }
+.lay { display: grid; grid-template-columns: 104px minmax(120px, 210px) minmax(60px, 1fr) 72px; align-items: center; gap: 12px; font-size: 14px; }
+.lay > :last-child { text-align: right; }
+@media (max-width: 700px) { .lay { grid-template-columns: 96px 1fr 64px; } .lay .bar { grid-column: 1 / -1; grid-row: 2; } .step .pull { margin-left: 0; } }

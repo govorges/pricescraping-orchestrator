@@ -1,0 +1,34 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}Fleet{% endblock %}
+{% block lead %}A vendor is a shop to search: where its search page is, and how to read a page of results.{% endblock %}
+{% block actions %}<a class="btn pri" href="{{ url_for('fleet.new_vendor') }}">Add a vendor</a>{% endblock %}
+{% block tabs %}{{ ui.tabs(tabs, 'Views of the fleet') }}{% endblock %}
+{% block body %}
+{% if rows %}
+<div class="scroll">
+  <table class="t">
+    <thead><tr><th scope="col">Vendor</th><th scope="col">Searches at</th><th scope="col" class="r">Fields read</th>
+      <th scope="col" class="r">Worked, 7 days</th><th scope="col">Last prices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+    <tbody>
+      {% for r in rows %}{% set v = r.vendor %}{% set cfg = v.config or {} %}
+      <tr>
+        <th scope="row"><span class="state"><i class="dot {{ 'idle' if not v.enabled else ('crit' if r.week and not r.week_good else 'ok') }}"></i><a href="{{ url_for('fleet.vendor', identifier=v.identifier) }}">{{ v.name or v.identifier }}</a></span>
+          <div class="lbl mono">{{ v.identifier }}{% if not v.enabled %} · paused{% endif %}</div></th>
+        <td class="mono">{{ (cfg.get('url') or {}).get('start', '') | truncate(56, true, '…') }}</td>
+        <td class="r">{{ (cfg.get('selectors') or {}) | length - (1 if 'listings' in (cfg.get('selectors') or {}) else 0) }}</td>
+        <td class="r">{% if r.week %}<a href="{{ url_for('activity.timeline', vendor=v.identifier) }}"><span class="num">{{ (100 * r.week_good / r.week) | round | int }}%</span> of {{ r.week }}</a>{% else %}<span class="lbl">no runs</span>{% endif %}</td>
+        <td>{% if r.last_good %}{{ r.last_good | ago }}{% else %}<span class="lbl">never</span>{% endif %}</td>
+        <td class="r"><div class="actions" style="justify-content:flex-end">
+          {{ ui.post(url_for('fleet.toggle_vendor', identifier=v.identifier), 'Pause' if v.enabled else 'Turn on', 'btn sm') }}
+          <a class="btn sm" href="{{ url_for('fleet.vendor', identifier=v.identifier) }}">Set up</a></div></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+{% call ui.empty('No vendors yet', 'Add the first shop to search, then schedule products at it.') %}
+<a class="btn pri" href="{{ url_for('fleet.new_vendor') }}">Add a vendor</a>{% endcall %}
+{% endif %}
+{% endblock %}

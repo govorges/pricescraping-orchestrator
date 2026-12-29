@@ -384,7 +384,8 @@ class PortainerProvider(Provisioner):
         def describe(item: tuple[int, str, str, dict]) -> WorkerContainer:
             env_id, env_name, node_id, c = item
             out = WorkerContainer(
-                node_id=node_id, name=c["Names"][0].lstrip("/"), machine=env_name, state=c.get("State") or "",
+                node_id=node_id, name=c["Names"][0].lstrip("/"), id=c.get("Id") or "", machine=env_name,
+                state=c.get("State") or "",
                 since=c.get("Status") or "", image=c.get("Image") or "",
             )
             if out.state == "running":
