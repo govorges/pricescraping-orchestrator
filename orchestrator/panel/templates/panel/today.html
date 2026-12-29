@@ -20,6 +20,7 @@
     <section class="sec">
       <div class="sec-head"><h2>Needs a look</h2>
         {% if total %}<span class="lbl">settled from here, without leaving the page</span><a class="more" href="{{ url_for('activity.review') }}">All {{ total }}</a>{% endif %}</div>
+      {% include "panel/_review_bar.html" %}
       {% if items %}
       {{ ui.look(items) }}
       {% if more %}<p class="lbl" style="margin-top:10px"><a href="{{ url_for('activity.review') }}">{{ more }} more to review</a></p>{% endif %}

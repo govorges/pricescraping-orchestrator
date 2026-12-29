@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from flask import flash, request, url_for
+from flask import flash, g, has_request_context, request, url_for
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
@@ -104,6 +104,33 @@ def _system(db: Session, q: dict) -> list[Item]:
                 "A container stopped or never started.", at=node.last_seen_at,
                 links=[Link("Fleet", url_for("fleet.index") + f"#node-{node.id}")],
             ))
+    return items
+
+
+def dead_items(db: Session, settings: Settings, limit: int = 50) -> list[Item]:
+    """Each run the queue gave up on, as an item of its own. The list a person sees carries
+    them as one line ("3 runs failed for good"); a reviewer goes through them one by one."""
+    try:
+        entries = queue.read_deadletter(limit, settings=settings)
+    except Exception:  # noqa: BLE001 - with Redis down there is nothing to list
+        return []
+    ids = [e["job_id"] for e in entries if e.get("job_id")]
+    jobs = {j.job_id: j for j in db.scalars(select(Job).where(Job.job_id.in_(ids)))} if ids else {}
+    items = []
+    for e in entries:
+        job = jobs.get(e.get("job_id"))
+        what = (f"{product_name(job.query_object_id)} at {vendor_name(job.vendor_id)}" if job
+                else "A run that is no longer on record")
+        items.append(Item(
+            f"dead:{e['id']}", "dead", "crit", f"{what} failed for good",
+            e.get("reason") or "Every attempt failed, so the queue set it aside.",
+            at=as_utc(job.result_at or job.created_at) if job else None,
+            links=[Link("The run", url_for("activity.run", job_id=job.job_id))] if job else [],
+            acts=[Act("retry", "Retry it", primary=True),
+                  Act("discard", "Discard", confirm="Discard this failed run? It can't be retried afterwards.")],
+            product_id=job.query_object_id if job else None, vendor_id=job.vendor_id if job else None,
+            job_id=job.job_id if job else None,
+        ))
     return items
 
 
@@ -252,6 +279,9 @@ def collect(db: Session, settings: Settings, queue_stats: dict | None = None, *,
     elif vendor_id:
         items = [i for i in _failing_vendors(db) if i.vendor_id == vendor_id]
     else:
+        # the whole list is asked for several times while one page is built
+        if has_request_context() and "attention_all" in g:
+            return list(g.attention_all)
         if queue_stats is None:
             try:
                 queue_stats = queue.stream_stats(settings=settings)
@@ -261,6 +291,10 @@ def collect(db: Session, settings: Settings, queue_stats: dict | None = None, *,
         items = _system(db, queue_stats) + vendors
         items += _empty_products(db, {i.vendor_id for i in vendors})
         items += _anomalies(db) + _unscheduled(db)
+        items = sorted(items, key=lambda i: _RANK[i.level])
+        if has_request_context():
+            g.attention_all = items
+        return list(items)
     return sorted(items, key=lambda i: _RANK[i.level])  # stable: each source keeps its own order
 
 
@@ -271,6 +305,8 @@ def act(db: Session, settings: Settings, key: str, action: str, *, phrase: str =
     """Do ``action`` on the item ``key``. Returns what happened, in a few words; raises
     ``ValueError`` with a message for the person when it can't. The caller commits."""
     kind, _, ref = key.partition(":")
+    if has_request_context():
+        g.pop("attention_all", None)  # whatever happens next, the list is no longer what it was
     if kind == "anomaly":
         a = db.get(Anomaly, int(ref)) if ref.isdigit() else None
         if a is None:

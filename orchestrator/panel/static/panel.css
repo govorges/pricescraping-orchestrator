@@ -253,3 +253,17 @@ svg.bars g:hover .slot { fill: var(--fill); }
 .lay { display: grid; grid-template-columns: 104px minmax(120px, 210px) minmax(60px, 1fr) 72px; align-items: center; gap: 12px; font-size: 14px; }
 .lay > :last-child { text-align: right; }
 @media (max-width: 700px) { .lay { grid-template-columns: 96px 1fr 64px; } .lay .bar { grid-column: 1 / -1; grid-row: 2; } .step .pull { margin-left: 0; } }
+
+/* ---- Claude's reviews: its decision under an item, the bar above the list, the log ---- */
+.rv { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; margin-top: 8px; padding: 8px 10px; border-left: 3px solid var(--line); background: var(--fill); font-size: 14px; }
+.look > .rv { flex: 1 1 100%; margin: 0 0 0 23px; }
+.rvbar .bar { background: var(--bg); }
+.rv.suggested { border-left-color: var(--tag); } .rv.failed { border-left-color: var(--crit); }
+.rv-by { flex: none; font: 600 11px/20px var(--sans); letter-spacing: .06em; text-transform: uppercase; padding: 0 6px; border-radius: 3px; background: var(--ink); color: var(--bg); }
+.rv-say { flex: 1 1 260px; min-width: 0; } .rv-acts { display: flex; gap: 6px; }
+.rvbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; margin-bottom: 10px; background: var(--fill); border-radius: 8px; font-size: 14px; }
+.rvbar .grow { flex: 1 1 200px; min-width: 0; }
+.rvrow { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+.rvrow-head { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.rvrow-head .grow { flex: 1 1 240px; min-width: 0; }
+.rvrow-body { flex: 1 1 320px; min-width: 0; display: grid; gap: 2px; font-size: 14px; }

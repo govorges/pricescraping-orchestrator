@@ -1,0 +1,24 @@
+{# Claude and the needs-a-look list: start a pass, watch one, see what the last one did.
+   Shown above the list wherever the list is shown in full. #}
+{% set rb = review_bar() %}
+{% if rb.on %}
+<div class="rvbar" id="review-bar"{% if rb.run %} hx-get="{{ url_for('panel.review_bar_view', run=rb.run.id) }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <span class="rv-by">Claude</span>
+  {% if rb.run %}
+  <span class="grow">Reviewing: {{ rb.run.items_done }} of {{ rb.run.items_total or '…' }} done</span>
+  <div class="bar" style="width:120px"><i style="width:{{ (100 * rb.run.items_done / rb.run.items_total) | round | int if rb.run.items_total else 4 }}%"></i></div>
+  {% else %}
+  <span class="grow">
+    {% if rb.last and rb.last.status == 'failed' %}<span class="crit">The last review stopped: {{ rb.last.error }}</span>
+    {% elif rb.suggested %}{{ rb.suggested }} suggestion{{ 's' if rb.suggested != 1 }} waiting for your yes or no{% if rb.waiting %} · {{ rb.waiting }} not reviewed yet{% endif %}
+    {% elif rb.waiting %}{{ rb.waiting }} not reviewed yet
+    {% elif rb.last %}Reviewed everything open {{ rb.last.finished_at | ago }}
+    {% else %}Can go through these and decide each one{% endif %}
+  </span>
+  {% if rb.next.split('?')[0] != url_for('panel.reviews') %}<a href="{{ url_for('panel.reviews') }}">Its reviews</a>{% endif %}
+  {% if rb.waiting and rb.ok %}
+  <form class="inline" method="post" action="{{ url_for('panel.review_start') }}"><input type="hidden" name="next" value="{{ rb.next }}"><button class="btn sm" type="submit"{% if rb.batch < rb.waiting %} title="{{ rb.batch }} at a time"{% endif %}>Review {{ 'them' if rb.batch > 1 else 'it' }} now</button></form>
+  {% elif rb.waiting and not rb.ok %}<span class="lbl" title="{{ rb.why }}">not set up</span>{% endif %}
+  {% endif %}
+</div>
+{% endif %}

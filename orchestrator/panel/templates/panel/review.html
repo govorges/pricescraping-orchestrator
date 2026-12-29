@@ -1,0 +1,83 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}Claude's reviews{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Activity', url_for('activity.timeline')), ("Claude's reviews", none)]) }}{% endblock %}
+{% block lead %}
+{%- if s.review_mode == 'off' %}Switched off. Nothing is reviewed until REVIEW_MODE is set to suggest or apply.
+{%- elif s.review_mode == 'apply' %}Claude decides each thing that needs a look, carries out what it is sure of, and leaves the rest for your yes or no.
+{%- else %}Claude decides each thing that needs a look and waits for your yes or no before anything changes.{% endif %}
+{% endblock %}
+
+{% set words = {'suggested': ('warn', 'Waiting for you'), 'applied': ('ok', 'Carried out'), 'left': ('info', 'Left for you'),
+                'failed': ('crit', 'Did not work'), 'declined': ('info', 'You said no')} %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    <section class="sec">
+      <div class="sec-head"><h2>Decisions</h2><span class="lbl">newest first</span>
+        <div class="tools">{% for key, label in filters %}<a class="pill{{ ' on' if show == key }}" href="{{ url_for('panel.reviews', show=key) }}">{{ label }}{% if key != 'all' and counts.get(key) %} {{ counts.get(key) }}{% endif %}</a>{% endfor %}</div>
+      </div>
+      {% include "panel/_review_bar.html" %}
+      {% for d in rows %}
+      <div class="rvrow">
+        <div class="rvrow-head">
+          {{ ui.state(words[d.status][0], words[d.status][1]) }}
+          <b class="grow">{{ d.item_title }}</b>
+          <span class="lbl" title="{{ d.reviewer }}">{{ d.created_at | ago }}</span>
+        </div>
+        <div class="rvrow-body">
+          <div><span class="lbl">Decision:</span> <b>{{ d.action_label }}{% if d.phrase %} “{{ d.phrase }}”{% endif %}</b>
+            <span class="lbl">· {{ d.confidence }} confidence
+            {%- if d.status == 'applied' %} · {{ 'carried out by Claude' if d.settled_by == 'reviewer' else 'carried out after your yes' }}{% endif %}</span></div>
+          <div>{{ d.finding }} {{ d.reasoning }}</div>
+          {% if d.next_step %}<div><span class="lbl">Next:</span> {{ d.next_step }}</div>{% endif %}
+          {% if d.outcome %}<div class="lbl{{ ' crit' if d.status == 'failed' }}">{{ d.outcome }}</div>{% endif %}
+          {% if d.product_id or d.job_id %}<div class="lbl">{% if d.product_id %}<a href="{{ url_for('prices.product', qid=d.product_id) }}">{{ pname(d.product_id) }}</a>{% endif %}{% if d.product_id and d.job_id %} · {% endif %}{% if d.job_id %}<a href="{{ url_for('activity.run', job_id=d.job_id) }}">The run</a>{% endif %}</div>{% endif %}
+        </div>
+        {% if d.status == 'suggested' %}
+        <div class="rv-acts">
+          {% if d.item_key in open_keys %}
+          {{ ui.post(url_for('panel.review_accept', decision_id=d.id), 'Do it', 'btn sm pri') }}
+          {{ ui.post(url_for('panel.review_decline', decision_id=d.id), 'No', 'btn sm', title='Set the suggestion aside and keep the item open') }}
+          {% else %}<span class="lbl">Settled since, nothing left to do</span>{% endif %}
+        </div>
+        {% endif %}
+      </div>
+      {% else %}
+      {{ ui.empty('No decisions yet' if show == 'all' else 'None like that', ' Claude writes one for each thing that needs a look.' if show == 'all' else '') }}
+      {% endfor %}
+      {% if pages > 1 %}
+      <nav class="pager" aria-label="Pages" style="margin-top:12px">
+        {% if page > 1 %}<a class="btn sm" href="{{ url_for('panel.reviews', show=show, page=page - 1) }}">Previous</a>{% endif %}
+        <span>Page {{ page }} of {{ pages }} · {{ total }} decisions</span>
+        {% if page < pages %}<a class="btn sm" href="{{ url_for('panel.reviews', show=show, page=page + 1) }}">Next</a>{% endif %}
+      </nav>
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>How it is set up</h2></div>
+      <dl class="kv">
+        <dt>Mode</dt><dd>{{ {'off': 'Off', 'suggest': 'Suggest only', 'apply': 'Decide and carry out'}[s.review_mode] }}</dd>
+        <dt>Model</dt><dd>{{ s.review_model }}, {{ s.review_effort }} effort</dd>
+        <dt>On its own</dt><dd>{% if alone %}{{ alone | join(', ') }}, when it is sure{% else %}Nothing. Every decision waits for you{% endif %}</dd>
+        <dt>Never alone</dt><dd>{{ never | join(', ') }}: it cannot be undone</dd>
+        <dt>How often</dt><dd>{% if s.review_interval_min %}Every {{ s.review_interval_min }} min, and when asked{% else %}Only when asked{% endif %}</dd>
+        <dt>Asking it</dt><dd>{% if review_bar().ok %}Ready{% else %}<span class="crit">{{ review_bar().why }}</span>{% endif %}</dd>
+        <dt>From outside</dt><dd><code>/api/v1/review</code> lets another Claude do the same, {{ 'with the review token' if token_set else 'behind the panel sign-in' }}</dd>
+      </dl>
+    </section>
+    <section class="sec">
+      <div class="sec-head"><h2>Recent passes</h2></div>
+      {% for r in runs %}
+      <div class="line"><span class="when">{{ r.created_at | ago }}</span>
+        <span class="grow">{% if r.status == 'running' %}Under way, {{ r.items_done }} of {{ r.items_total }}{% elif r.status == 'failed' %}<span class="crit">Stopped after {{ r.items_done }}: {{ r.error }}</span>{% else %}{{ r.items_done }} reviewed{% endif %}</span>
+        <span class="lbl" title="{{ r.input_tokens }} tokens in, {{ r.output_tokens }} out">{{ {'panel': 'asked', 'schedule': 'timer', 'cli': 'command'}.get(r.trigger, r.trigger) }}</span></div>
+      {% else %}<p class="lbl">None yet.</p>{% endfor %}
+    </section>
+  </aside>
+</div>
+{% endblock %}

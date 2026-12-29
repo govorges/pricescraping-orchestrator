@@ -72,5 +72,14 @@ def create_app(settings: Settings | None = None, *, start_scheduler: bool = Fals
 
         app.config["SCHEDULER"] = _start(settings)
         log.info("scheduler started")
+        if settings.review_mode != "off" and settings.review_interval_min:
+            from orchestrator.review import passes
+
+            # Claude goes through what needs a look on a timer; a tick with nothing new, or
+            # with no API key, does nothing.
+            app.config["SCHEDULER"].add_job(
+                passes.on_timer, "interval", args=[app], minutes=settings.review_interval_min,
+                id="review", max_instances=1, coalesce=True, replace_existing=True,
+            )
 
     return app

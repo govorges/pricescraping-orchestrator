@@ -2,6 +2,7 @@
 
 - ``shell``      the frame: navigation, status strip, formatting, small helpers
 - ``attention``  everything that needs a look, and the one endpoint that settles it
+- ``review``     what Claude decided about each of those items (``orchestrator.review``)
 - ``runview`` / ``upcoming`` / ``workers``  shared read models: how a run, a schedule and a
   worker are described wherever they appear
 - ``today`` / ``prices`` / ``activity`` / ``fleet``  one module per section
@@ -22,6 +23,7 @@ def register_panel(app: Flask) -> None:
         attention,
         fleet,
         prices,
+        review,
         shell,
         today,
     )
@@ -32,6 +34,7 @@ def register_panel(app: Flask) -> None:
         "runs": bands.REFERENCE_RUNS, "min_runs": bands.MIN_REFERENCE_RUNS,
     }
     app.jinja_env.globals.update(shell.GLOBALS)
+    app.jinja_env.globals.update(review.GLOBALS)
     app.register_blueprint(shell.bp)
     app.register_blueprint(prices.bp)
     app.register_blueprint(activity.bp)

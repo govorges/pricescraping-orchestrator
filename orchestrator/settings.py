@@ -69,6 +69,23 @@ class Settings(BaseSettings):
     alert_min_severity: Literal["low", "med", "high"] = "high"
     public_url: str = ""  # where people open the panel; used for links in alerts
 
+    # ---- Review by Claude ----
+    # off: Claude never looks. suggest: it records a decision for each thing that needs a look
+    # and a person carries it out with one press. apply: it also carries out the decisions it
+    # is sure of, for the actions listed below.
+    review_mode: Literal["off", "suggest", "apply"] = "suggest"
+    review_model: str = "claude-opus-5-6"
+    review_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    # comma-separated action names Claude may carry out itself in apply mode. Never "discard",
+    # which cannot be undone, whatever is written here.
+    review_apply_actions: str = "dismiss,confirm,hide_listing,exclude_run,include_run,rerun,retry"
+    review_interval_min: int = Field(default=30, ge=0)  # 0 = only when asked
+    review_max_items: int = Field(default=25, ge=1)  # per pass
+    review_recheck_hours: int = Field(default=24, ge=1)  # look again at what is still open after this long
+    # a second way in: another Claude (Claude Code, say) reads /api/review and posts decisions,
+    # with this as its bearer token. Blank means the panel's own sign-in guards it.
+    review_token: str = ""
+
     # ---- Panel access ----
     panel_username: str = "admin"
     panel_password: str = ""  # blank = no sign-in

@@ -33,11 +33,21 @@ def _cross_site() -> bool:
     return bool(origin) and urlsplit(origin).netloc != request.host
 
 
+def _is_reviewer(settings: Settings) -> bool:
+    """A reviewer from outside (another Claude) showing REVIEW_TOKEN. It opens the review API and
+    nothing else."""
+    if not settings.review_token or not (request.blueprint == "review_api"):
+        return False
+    header = request.headers.get("Authorization", "")
+    return header.startswith("Bearer ") and same(header[7:], settings.review_token)
+
+
 def _guard():
     if request.endpoint in _OPEN_ENDPOINTS:
         return None
     settings: Settings = current_app.config["SETTINGS"]
-    if settings.panel_password:
+    reviewer = _is_reviewer(settings)
+    if settings.panel_password and not reviewer:
         auth = request.authorization
         ok = (
             auth is not None and auth.type == "basic"

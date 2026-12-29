@@ -447,3 +447,59 @@ class ProvisionOp(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)  # also its heartbeat
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReviewRun(Base):
+    """One pass of Claude over what needs a look: how far it got and what it cost."""
+
+    __tablename__ = "review_run"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trigger: Mapped[str] = mapped_column(String(16), default="panel")  # panel | schedule | cli
+    reviewer: Mapped[str] = mapped_column(String(64), default="")  # the model that did it
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | done | failed
+    items_total: Mapped[int] = mapped_column(Integer, default=0)
+    items_done: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)  # also its heartbeat
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReviewDecision(Base):
+    """What a reviewer (Claude) decided about one thing that needed a look, and what became
+    of the decision. The item itself is described at the time of the review, because most
+    items stop existing once they are settled."""
+
+    __tablename__ = "review_decision"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    item_key: Mapped[str] = mapped_column(String(192), index=True)
+    item_digest: Mapped[str] = mapped_column(String(40), default="")
+    item_kind: Mapped[str] = mapped_column(String(32), default="")
+    item_level: Mapped[str] = mapped_column(String(8), default="")
+    item_title: Mapped[str] = mapped_column(Text, default="")
+    item_detail: Mapped[str] = mapped_column(Text, default="")
+    product_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    vendor_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # one of the item's actions, or "leave" when it is for a person to settle
+    verdict: Mapped[str] = mapped_column(String(32))
+    action_label: Mapped[str] = mapped_column(String(128), default="")
+    phrase: Mapped[str] = mapped_column(String(128), default="")
+    confidence: Mapped[str] = mapped_column(String(8), default="")  # high | medium | low
+    finding: Mapped[str] = mapped_column(Text, default="")  # one line: what this is
+    reasoning: Mapped[str] = mapped_column(Text, default="")
+    next_step: Mapped[str] = mapped_column(Text, default="")  # what a person should do, if anything
+    reviewer: Mapped[str] = mapped_column(String(64), default="")  # model id, or what an outside reviewer calls itself
+    source: Mapped[str] = mapped_column(String(16), default="panel")  # panel | schedule | cli | api
+    # suggested: waiting for a person to agree · applied: carried out · left: for a person ·
+    # failed: carrying it out did not work · declined: a person said no · superseded: replaced
+    status: Mapped[str] = mapped_column(String(16), default="suggested", index=True)
+    outcome: Mapped[str] = mapped_column(Text, default="")
+    settled_by: Mapped[str] = mapped_column(String(16), default="")  # reviewer | person
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

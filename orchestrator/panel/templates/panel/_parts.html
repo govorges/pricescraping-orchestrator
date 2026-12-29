@@ -51,6 +51,34 @@
 </nav>
 {%- endmacro %}
 
+{# What Claude decided about an item that needs a look (orchestrator.review), under the item.
+   A suggestion waits for a yes or a no; the yes goes through the same door as the item's own
+   buttons. #}
+{% macro reviewed(item, next=None) -%}
+{% set d = review_of(item) %}
+{% if d %}
+<div class="rv {{ d.status }}">
+  <span class="rv-by" title="{{ d.reviewer }}, {{ d.created_at | ago }}">Claude</span>
+  <div class="rv-say">
+    {% if d.status == 'suggested' %}<b>Suggests: {{ d.action_label }}{% if d.phrase %} “{{ d.phrase }}”{% endif %}</b> <span class="lbl">{{ d.confidence }} confidence</span>
+    {% elif d.status == 'failed' %}<b>Tried: {{ d.action_label }}</b> <span class="lbl crit">{{ d.outcome }}</span>
+    {% else %}<b>Left for you</b>{% endif %}
+    <div>{{ d.finding }} {{ d.reasoning }}</div>
+    {% if d.next_step %}<div><span class="lbl">Next:</span> {{ d.next_step }}</div>{% endif %}
+  </div>
+  {% if d.status == 'suggested' %}
+  <div class="rv-acts">
+    {{ post(url_for('panel.review_accept', decision_id=d.id), 'Do it', 'btn sm pri', next=next) }}
+    {{ post(url_for('panel.review_decline', decision_id=d.id), 'No', 'btn sm', next=next, title='Set the suggestion aside and keep the item open') }}
+  </div>
+  {% endif %}
+</div>
+{% else %}
+{% set within = reviews_within(item) %}
+{% if within %}<div class="rv left"><span class="rv-by">Claude</span><div class="rv-say">Went through {{ within.count }} of these one by one{% if within.suggested %}, with a suggestion for {{ within.suggested }}{% endif %}. <a href="{{ url_for('panel.reviews') }}">See what it found</a></div></div>{% endif %}
+{% endif %}
+{%- endmacro %}
+
 {# Things that need a look (orchestrator.panel.attention items), each with its own buttons.
    The same rows on every page; every button posts to the one attention endpoint. #}
 {% macro look(items, boxed=False, next=None) -%}
@@ -71,6 +99,7 @@
     </form>
     {% endfor %}
   </div>
+  {{ reviewed(item, next) }}
 </div>
 {% endfor %}
 {%- endmacro %}
