@@ -1,7 +1,7 @@
 """Introspection + maintenance for the panel's Database page.
 
 Row-count stats work against any dialect. Backup/vacuum are SQLite-specific
-(the dev/default store); against Postgres/TimescaleDB in production those are
+(the dev/default store); against PostgreSQL in production those are
 better handled by the managed database's own backup tooling, so the panel
 just says so instead of pretending to support it.
 """

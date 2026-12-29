@@ -113,14 +113,14 @@ on a missing/invalid field.
 | `query_object` | panel-managed Include/Exclude filter spec, optionally tagged with a `category` |
 | `schedule` | `vendor` × `query_object` × cron × options |
 | `job` | one enqueued job: `queued` → `running` → `ok`/`partial`/`error`/`dead`/`canceled` |
-| `price_observation` | daily price bucket — mirrors the worker README's `price_observation`; promoted to a TimescaleDB hypertable on PostgreSQL |
+| `price_observation` | daily price bucket |
 | `listing` | per-job listing detail, tagged `listing_type` (`auction`/`buy_now`/`unknown`) and linked to its `tracked_listing` |
 | `tracked_listing` | one real-world item, identified across scrapes by its canonicalised URL |
 | `listing_price_point` | one price-over-time sample for a `tracked_listing` (one per job that reported it) |
 | `node` | a provisioned unit of worker capacity (local containers or a Salad container group) |
 
 `DATABASE_URL` drives everything: `sqlite:///./_local/orchestrator.db` locally,
-`postgresql+psycopg://…` (TimescaleDB) in production (`pip install ".[postgres]"`; the image has it). Migrations live in
+`postgresql+psycopg://…` in production (`pip install ".[postgres]"`; the image has it). Migrations live in
 [`migrations/`](migrations/) (`alembic upgrade head`).
 
 ---
@@ -281,7 +281,7 @@ See [`.env.example`](.env.example). Key ones:
 
 | var | default | note |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./_local/orchestrator.db` | SQLite local, Postgres/Timescale prod |
+| `DATABASE_URL` | `sqlite:///./_local/orchestrator.db` | SQLite local, PostgreSQL in production |
 | `REDIS_URL` / `JOB_STREAM` / `CONSUMER_GROUP` | `redis://localhost:6379/0` / `scrape.jobs` / `workers` | must match the worker |
 | `DEADLETTER_STREAM` | `scrape.jobs.deadletter` | swept by the reconcile loop |
 | `INGEST_TOKEN` / `INGEST_PATH` | `dev-token` / `/api/v1/ingest/scrape-results` | must match the worker's `ORCHESTRATOR_TOKEN` / `INGEST_PATH` |

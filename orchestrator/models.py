@@ -2,9 +2,7 @@
 
 The ``Vendor`` / ``QueryObject`` rows are the panel-managed source of truth that
 the scheduler resolves into the *embedded snapshots* a worker job carries
-(see ``pricescraping-worker/config/job.example.json``). ``PriceObservation``
-mirrors the ``price_observation`` table proposed in the worker README so a
-production TimescaleDB can host it unchanged.
+(see ``pricescraping-worker/config/job.example.json``).
 """
 
 from __future__ import annotations

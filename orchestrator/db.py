@@ -1,7 +1,7 @@
 """SQLAlchemy engine / session plumbing.
 
 One ``DATABASE_URL`` drives everything: ``sqlite:///...`` for local dev,
-``postgresql+psycopg://...`` (TimescaleDB) in production. Schema is owned by
+``postgresql+psycopg://...`` in production. Schema is owned by
 Alembic (``migrations/``); :func:`create_all` is a convenience for tests and the
 fastest local loop.
 """

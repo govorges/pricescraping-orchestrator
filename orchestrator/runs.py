@@ -87,7 +87,9 @@ def rerun(db: Session, job: Job, *, scheduled_by: str, settings: Settings | None
         origin = db.get(CategorySchedule, job.category_schedule_id)
     return enqueue_run(
         db, vendor, query, options=origin.options if origin else None, scheduled_by=scheduled_by,
-        schedule_id=job.schedule_id, category_schedule_id=job.category_schedule_id, settings=settings,
+        schedule_id=job.schedule_id if origin else None,
+        category_schedule_id=job.category_schedule_id if origin else None,
+        settings=settings,
     )
 
 

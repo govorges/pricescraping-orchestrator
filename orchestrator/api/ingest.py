@@ -79,10 +79,11 @@ def ingest_scrape_result():
 
     result = _drop_parts_listings(result)
     db = get_db()
+    _upsert_job(db, result)  # first: the listings below reference it
+    db.flush()
     _upsert_observation(db, result)
     _replace_listings(db, result)
     _replace_dropped_listings(db, result)
-    _upsert_job(db, result)
     events = _detect_anomalies(db, result)
     db.commit()
     alerts.send(events, current_app.config["SETTINGS"])
