@@ -5,11 +5,10 @@
   var $ = function (sel, el) { return (el || document).querySelector(sel); };
   var $$ = function (sel, el) { return Array.prototype.slice.call((el || document).querySelectorAll(sel)); };
 
-  // ---- theme: follows the system until the switch is used ----
+  // ---- theme: dark until the switch is used, and the choice is kept ----
   document.addEventListener("click", function (e) {
     if (!e.target.closest("[data-theme-toggle]")) return;
-    var dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-    root.dataset.theme = dark ? "light" : "dark";
+    root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
     try { localStorage.setItem("panel-theme", root.dataset.theme); } catch (err) { /* private mode */ }
     drawCharts();
   });
@@ -160,7 +159,7 @@
       var dpath = s.points.map(function (p, j) { return (j ? "L" : "M") + X(p[0]).toFixed(1) + " " + Y(p[1]).toFixed(1); }).join(" ");
       svg.appendChild(el("path", { d: dpath, fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
       var last = s.points[s.points.length - 1];
-      svg.appendChild(el("circle", { cx: X(last[0]), cy: Y(last[1]), r: 5, fill: color, stroke: "var(--bg)", "stroke-width": 2 }));
+      svg.appendChild(el("circle", { cx: X(last[0]), cy: Y(last[1]), r: 5, fill: color, stroke: "var(--panel)", "stroke-width": 2 }));
       ends.push({ y: Y(last[1]), x: X(last[0]), text: s.name + " " + money(last[1]) });
     });
     if (label) {
@@ -170,8 +169,8 @@
     }
     marks.forEach(function (m) {
       var c = "var(--" + (m.level || "warn") + ")";
-      svg.appendChild(el("circle", { cx: X(m.t), cy: Y(m.v), r: 6, fill: "var(--bg)", stroke: c, "stroke-width": 2 }));
-      if (m.label) svg.appendChild(el("text", { x: X(m.t) - 12, y: Y(m.v) + 4, "text-anchor": "end", "class": "name" }, m.label + ", " + money(m.v)));
+      // the legend says what a ring means; a label beside it would sit on the line it marks
+      svg.appendChild(el("circle", { cx: X(m.t), cy: Y(m.v), r: 5, fill: "var(--panel)", stroke: c, "stroke-width": 2 }));
     });
 
     // hover: a crosshair and one tooltip naming every series at the nearest moment

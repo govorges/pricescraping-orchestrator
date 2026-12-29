@@ -1,7 +1,7 @@
 {% import "panel/_parts.html" as ui %}
 <div class="main" id="progress"{% if view.running %} hx-get="{{ url_for('fleet.provision_progress', op_id=view.op.id) }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %} data-status="{{ view.status }}">
   <div>
-    <div class="row" style="align-items:baseline"><b class="num" style="font-size:24px">{{ view.headline }}</b>
+    <div class="row" style="align-items:baseline"><b class="num" style="font-size:18px">{{ view.headline }}</b>
       <span class="lbl">{{ view.elapsed | span }}{{ ' so far' if view.running else ' in all' }}</span></div>
     <div class="seg" role="img" aria-label="{{ view.headline }}">
       {% for s in view.steps %}<div class="bar {{ s.state }}" title="{{ s.title }}: {{ s.word }}"><i style="width:{{ s.fill }}%"></i></div>{% endfor %}

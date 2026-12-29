@@ -2,24 +2,24 @@
 
 /* A run in the timeline: one clickable row of fixed columns. The picked one carries the
    same marker as a picked table row (.t tr.sel). */
-.arow { display: grid; grid-template-columns: 104px 112px minmax(0, 1.2fr) 100px minmax(0, 1.4fr) 28px 56px; gap: 14px;
-  align-items: center; min-height: 48px; padding: 8px 10px; border-top: 1px solid var(--line); text-decoration: none; }
+.arow { display: grid; grid-template-columns: 92px 100px minmax(0, 1.2fr) 88px minmax(0, 1.4fr) 22px 48px; gap: 10px;
+  align-items: center; min-height: 32px; padding: 3px 8px; border-top: 1px solid var(--line); text-decoration: none; }
 .arow:last-child { border-bottom: 1px solid var(--line); }
 .arow:hover { color: inherit; background: var(--fill); }
-.arow.sel { background: var(--fill); box-shadow: inset 3px 0 0 var(--tag); }
+.arow.sel { background: var(--fill); box-shadow: inset 2px 0 0 var(--tag); }
 .arow .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .arow .end { text-align: right; }
 
 /* Beside the list, the rail stays in view while the list scrolls, and picking a run moves
    nothing. Below the list (narrow screens), picking a run takes the page to #picked. */
-#picked { display: block; scroll-margin-top: 12px; }
+#picked { display: block; scroll-margin-top: 8px; }
 .rail .look .body { flex-basis: 200px; }
 @media (min-width: 1000px) {
-  .rail.follow { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; }
+  .rail.follow { position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; }
   #picked { display: none; }
 }
 @media (max-width: 700px) {
-  .arow { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 10px 0; }
+  .arow { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 6px 0; }
   .arow .c-what { order: -2; flex: 1 1 calc(100% - 44px); white-space: normal; }
   .arow .c-flag { order: -1; }
   .arow .c-result { flex: 1 1 100%; white-space: normal; }
@@ -27,14 +27,14 @@
 }
 
 /* The leading column of the "up next" and "now" rows: a time or a word. */
-.line .lead { width: 72px; flex: none; }
+.line .lead { width: 60px; flex: none; }
 
 /* The schedule form shows only the fields its choices need (all of them where :has is unknown). */
 .sched:has([name=kind][value=product]:checked) .for-category,
 .sched:has([name=kind][value=category]:checked) .for-product,
 .sched:has([name=cron]):not(:has([name=cron] option[value=custom]:checked)) .for-custom { display: none; }
 .rail .form { max-width: none; }
-.choice { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.choice { display: flex; flex-wrap: wrap; gap: 0 14px; }
 
 /* A detection rule's fields: labels of uneven length keep their inputs on one line, and what
    happens when the rule flags gets a row of its own. */
@@ -46,4 +46,4 @@
 @media (max-width: 999px) { .narrow-only { display: inline; } }
 
 /* A picked table row keeps its text clear of the marker. */
-.t tr.sel > :first-child { padding-left: 12px; }
+.t tr.sel > :first-child { padding-left: 8px; }
