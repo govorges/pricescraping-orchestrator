@@ -1,0 +1,144 @@
+{% extends "panel/prices/_product.html" %}
+
+{% block body %}
+{% set lo, hi = band %}
+<div class="cols">
+  <div class="main">
+    {% if items %}
+    <section class="sec">
+      <div class="sec-head"><h2>Needs a look</h2><a class="more" href="{{ url_for('activity.review', product=q.id) }}">{{ 'All ' ~ items | length if items | length > 3 else 'To review' }}</a></div>
+      {% if items | length == 1 %}{{ ui.look(items, boxed=True) }}{% else %}{{ ui.look(items[:3]) }}{% endif %}
+      {% if items | length > 3 %}<p class="lbl" style="margin-top:10px"><a href="{{ url_for('activity.review', product=q.id) }}">{{ items | length - 3 }} more to review</a></p>{% endif %}
+    </section>
+    {% endif %}
+
+    {% if not runs and not chart.rows %}
+    {% call ui.empty('It has not run yet', 'After its first run this page shows its price, how it moved, and what each vendor asks.') %}
+      {{ ui.post(url_for('prices.product_run', qid=q.id), 'Run now', 'btn pri') }}
+      {% if not next %}<a class="btn" href="{{ url_for('activity.schedules', product=q.id) }}">Add a schedule</a>{% endif %}
+    {% endcall %}
+    {% else %}
+    <div class="figs">
+      <div class="fig"><b>{{ cheapest_to_buy | money }}</b><span>cheapest to buy now</span></div>
+      <div class="fig"><b>{{ figures.low | money }}</b><span>lowest listing ever{% if figures.runs %}, across {{ px.n(figures.runs, 'run') }}{% endif %}</span></div>
+      <div class="fig"><b>{{ figures.volatility | round | money if figures.volatility is not none else '—' }}</b><span>usual swing between runs</span></div>
+      <div class="fig"><b>{{ '{:,}'.format(n_listings) }}</b><span>for sale now, of {{ '{:,}'.format(totals.seen) }} ever seen</span></div>
+    </div>
+
+    <section class="sec" id="chart">
+      <div class="sec-head"><h2>Price over time</h2><span class="lbl">median of each run, by vendor</span>
+        <nav class="tools pills" aria-label="How far back">
+          {% for key, label, _ in ranges %}<a class="pill" href="{{ url_for('prices.product', qid=q.id, range=key) }}#chart"{% if key == span %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+        </nav>
+      </div>
+      {{ ui.chart(chart.series, marks, label='Median price of ' ~ name ~ ' by vendor',
+                  empty_text=('No run in this period has a price. Try a longer one.' if figures.runs else 'No prices yet. The chart starts with the first run that keeps a listing.')) }}
+      {% if chart.series %}
+      <div class="legend" style="margin-top:8px">
+        {% for s in chart.series %}<span><i style="background:var(--s{{ loop.index0 % 5 + 1 }})"></i>{{ s.name }}{{ ', the cheapest to buy anywhere' if s.name == 'Lowest' }}</span>{% endfor %}
+        {% if marks %}<span>○ a run with something to review</span>{% endif %}
+      </div>
+      {% endif %}
+      {% if chart.rows %}
+      <details style="margin-top:10px">
+        <summary>The same numbers as a table</summary>
+        <div class="scroll">
+        <table class="t">
+          <thead><tr><th scope="col">Run</th><th scope="col">Vendor</th><th scope="col" class="r">Median</th><th scope="col" class="r">Lowest</th><th scope="col" class="r">Kept</th><th scope="col" class="gap">Note</th></tr></thead>
+          <tbody>
+          {% for o in chart.rows[:120] %}
+          <tr>
+            <td><a href="{{ url_for('activity.run', job_id=o.job_id) }}">{{ ui.when(o.observed_at) }}</a></td>
+            <td>{{ vname(o.vendor_id) }}</td>
+            <td class="r num">{{ o.price_median | money }}</td>
+            <td class="r num">{{ o.price_low | money }}</td>
+            <td class="r">{{ o.listings_kept }} of {{ o.listings_found }}</td>
+            <td class="gap lbl">{{ 'Left out of the trend' if o.excluded else ('Failed' if o.status == 'error' else '') }}</td>
+          </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        </div>
+        {% if chart.rows | length > 120 %}<p class="lbl">The latest 120 of {{ '{:,}'.format(chart.rows | length) }} runs. <a href="{{ url_for('prices.export_product', qid=q.id, fmt='csv') }}">Download them all</a></p>{% endif %}
+      </details>
+      {% endif %}
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h2>By vendor</h2></div>
+      {% if vendors %}
+      <div class="scroll">
+      <table class="t" style="min-width:640px">
+        <thead><tr><th scope="col">Vendor</th><th scope="col">Median now</th><th scope="col" class="r">Lowest</th><th scope="col" class="gap">Listings</th><th scope="col">Last run</th><th scope="col"><span class="sr">More</span></th></tr></thead>
+        <tbody>
+        {% for v in vendors %}
+        <tr>
+          <th scope="row"><span class="state">{% if v.vendor_id in chart.colour %}<span class="legend"><i style="background:var(--s{{ chart.colour[v.vendor_id] }});margin:0"></i></span>{% endif %}
+            {%- if v.vendor_id in vendor_names %}<a href="{{ url_for('fleet.vendor', identifier=v.vendor_id) }}">{{ vendor_names[v.vendor_id] }}</a>{% else %}{{ v.vendor_id }}{% endif %}</span></th>
+          <td>{{ ui.tag(v.obs.price_median if v.obs else none) }}</td>
+          <td class="r num">{{ (v.obs.price_low if v.obs else none) | money }}</td>
+          <td class="gap">{% if v.last and v.last.kept is not none %}{{ v.last.kept }} of {{ v.last.found }} kept{% else %}<span class="lbl">—</span>{% endif %}</td>
+          <td>{% if v.last %}<a href="{{ url_for('activity.run', job_id=v.last.id) }}" style="text-decoration:none">{{ ui.state(v.last.level, v.last.status) }} <span class="lbl">{{ v.last.at | ago }}</span></a>{% else %}<span class="lbl">Never ran</span>{% endif %}</td>
+          <td class="r"><a href="{{ url_for('activity.timeline', product=q.id, vendor=v.vendor_id) }}">Its runs</a></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% else %}
+      {{ ui.empty('No vendor has run it yet', 'Each vendor gets a row here with its own price once it has run this product.') }}
+      {% endif %}
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h2>Latest runs</h2>{% if runs %}<a class="more" href="{{ url_for('activity.timeline', product=q.id) }}">All runs</a>{% endif %}</div>
+      {% for r in runs %}{{ ui.run_line(r, show_product=False) }}{% endfor %}
+    </section>
+    {% endif %}
+  </div>
+
+  <aside class="rail">
+    {{ px.runs_next(next, url_for('activity.schedules', product=q.id), 'Nothing runs it on a schedule. Until something does, it is only scraped when you press Run now.') }}
+
+    <section class="sec">
+      <div class="sec-head"><h2>Target price</h2><a class="more" href="{{ url_for('prices.product_settings', qid=q.id) }}">{{ 'Change' if q.target_price else 'Set one' }}</a></div>
+      {% if not q.target_price %}
+      <p class="lbl">None set. With one, a buy-now listing at or below it is flagged for you.</p>
+      {% elif cheapest_to_buy is none %}
+      <p>{{ q.target_price | money }}. <span class="lbl">Nothing is for sale to compare it with yet.</span></p>
+      {% elif cheapest_to_buy <= q.target_price %}
+      <p>{{ ui.state('ok', 'Reached') }}</p>
+      <p class="lbl" style="margin-top:4px">The cheapest to buy is {{ cheapest_to_buy | money }}, {{ (q.target_price - cheapest_to_buy) | money }} under your target of {{ q.target_price | money }}.</p>
+      {% else %}
+      <p>{{ ui.state('idle', 'Not reached') }}</p>
+      <p class="lbl" style="margin-top:4px">The cheapest to buy is {{ cheapest_to_buy | money }}, {{ (cheapest_to_buy - q.target_price) | money }} above your target of {{ q.target_price | money }}.</p>
+      {% endif %}
+    </section>
+
+    {% if cheapest %}
+    <section class="sec">
+      <div class="sec-head"><h2>Cheapest right now</h2><a class="more" href="{{ url_for('prices.product_listings', qid=q.id) }}">All {{ '{:,}'.format(n_listings) }}</a></div>
+      {% for t in cheapest %}
+      <a class="line" href="{{ url_for('prices.listing', tracked_id=t.id) }}">
+        <span class="num" style="flex:none;min-width:60px;align-self:flex-start">{{ t.last_price | money }}</span>
+        <span class="grow">{{ t.title or t.canonical_url }}<span class="lbl" style="display:block">{{ vname(t.vendor_id) }}{{ ' · auction' if t.listing_type == 'auction' }}</span></span>
+      </a>
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    <section class="sec">
+      <div class="sec-head"><h2>What counts</h2><a class="more" href="{{ url_for('prices.product_settings', qid=q.id) }}">Settings</a></div>
+      <dl class="kv">
+        <dt>Category</dt><dd>{% if q.category %}<a href="{{ url_for('prices.category', cid=q.category_id) }}">{{ q.category.name or q.category.id }}</a>{% else %}None{% endif %}</dd>
+        <dt>Price band</dt><dd>{% if q.dynamic_band %}Follows each vendor's usual price{% elif lo or hi is not none %}{{ lo | money if lo else 'Anything' }} to {{ hi | money if hi is not none else 'any price' }}{% else %}Any price{% endif %}</dd>
+        <dt>Must contain</dt><dd>{{ ([name] + (q.include or [])) | join(', ') }}</dd>
+        <dt>Left out</dt><dd>{% set out = q.effective_exclude() %}{% if out %}{{ out[:4] | join(', ') }}{% if out | length > 4 %} and {{ out | length - 4 }} more{% endif %}{% else %}Nothing{% endif %}</dd>
+        <dt>Listings</dt><dd>{{ px.n(totals.buy_now, 'buy-now listing') }}, {{ px.n(totals.auction, 'auction') }}{% if totals.unknown %}, {{ totals.unknown }} of unknown kind{% endif %}{% if totals.hidden %}, {{ totals.hidden }} hidden by you{% endif %}</dd>
+      </dl>
+    </section>
+
+    {{ px.downloads('Every run of ' ~ name, url_for('prices.export_product', qid=q.id, fmt='csv'), url_for('prices.export_product', qid=q.id, fmt='json')) }}
+  </aside>
+</div>
+{% endblock %}
