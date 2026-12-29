@@ -170,8 +170,12 @@ def _tick() -> None:
 
 def test_schedule_does_not_pile_up_behind_an_open_run(catalog):
     _tick()
+    with session_scope() as db:
+        first = db.get(Schedule, 1).last_run_at
     _tick()
     assert catalog.xlen("scrape.jobs") == 1
+    with session_scope() as db:
+        assert db.get(Schedule, 1).last_run_at == first  # a skipped tick is not a run
 
 
 def test_category_schedule_only_fills_the_gaps(catalog):
@@ -255,3 +259,18 @@ def test_autoscale_never_removes_a_node_it_could_not_bring_back(settings, catalo
     p = _Provider(min_replicas=0)
     scheduler._autoscale(settings, p, [_node("a", 3)])
     assert p.scaled == {"a": 0}
+
+
+def test_live_scheduler_registers_and_drops_schedules(settings, catalog):
+    sched = scheduler.start_scheduler(settings)
+    try:
+        assert {j.id for j in sched.get_jobs()} == {"reconcile", "schedule:1", "catschedule:1"}
+        with session_scope() as db:
+            db.get(Schedule, 1).enabled = False
+        scheduler.reload_jobs()
+        assert "schedule:1" not in {j.id for j in sched.get_jobs()}
+        with session_scope() as db:
+            assert db.get(Schedule, 1).next_run_at is None
+            assert db.get(CategorySchedule, 1).next_run_at is not None
+    finally:
+        scheduler.shutdown()

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import redis
 from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.base import BaseTrigger
 from croniter import croniter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -39,6 +39,21 @@ _RECONCILE_ID = "reconcile"
 _RETENTION_ID = "retention"
 
 
+class CrontabTrigger(BaseTrigger):
+    """Fires when croniter says so, which is also what the panel previews. APScheduler's own
+    ``CronTrigger.from_crontab`` counts weekdays from Monday, so ``0 9 * * 1`` would run on
+    Tuesdays; it also rejects some expressions croniter accepts."""
+
+    def __init__(self, expr: str) -> None:
+        self.expr = expr
+
+    def get_next_fire_time(self, previous_fire_time: datetime | None, now: datetime) -> datetime:
+        return croniter(self.expr, previous_fire_time or now).get_next(datetime)
+
+    def __str__(self) -> str:
+        return f"crontab[{self.expr}]"
+
+
 def _job_id_for(schedule_id: int) -> str:
     return f"schedule:{schedule_id}"
 
@@ -56,15 +71,14 @@ def enqueue_for_schedule(db: Session, schedule: Schedule, *, scheduled_by: str) 
         db, schedule.vendor, schedule.query_object, options=schedule.options,
         scheduled_by=scheduled_by, schedule_id=schedule.id, settings=_settings,
     )
-    _stamp(schedule)
+    schedule.last_run_at = datetime.now(timezone.utc)
+    _set_next_run(schedule)
     return job.job_id, job.msg_id
 
 
-def _stamp(schedule: Schedule | CategorySchedule) -> None:
-    now = datetime.now(timezone.utc)
-    schedule.last_run_at = now
+def _set_next_run(schedule: Schedule | CategorySchedule) -> None:
     if croniter.is_valid(schedule.cron):
-        schedule.next_run_at = croniter(schedule.cron, now).get_next(datetime)
+        schedule.next_run_at = croniter(schedule.cron, datetime.now(timezone.utc)).get_next(datetime)
 
 
 def _run_schedule(schedule_id: int) -> None:
@@ -79,7 +93,7 @@ def _run_schedule(schedule_id: int) -> None:
             if has_open_run(db, schedule.vendor_id, schedule.query_object_id):
                 # with no workers up, every tick would otherwise add to a pile of stale scrapes
                 log.warning("schedule %s skipped: its previous run is still open", schedule_id)
-                _stamp(schedule)
+                _set_next_run(schedule)
                 return
             job_id, msg_id = enqueue_for_schedule(db, schedule, scheduled_by="scheduler:cron")
             log.info("schedule %s enqueued job %s (%s)", schedule_id, job_id, msg_id)
@@ -106,7 +120,9 @@ def enqueue_for_category_schedule(
                 category_schedule_id=cs.id, settings=_settings,
             )
             out.append((job.job_id, job.msg_id))
-    _stamp(cs)
+    if out:
+        cs.last_run_at = datetime.now(timezone.utc)
+    _set_next_run(cs)
     return out
 
 
@@ -254,7 +270,7 @@ def reload_jobs() -> None:
         _scheduler.remove_job(job_id)
 
     for job_id, (fn, sid, cron) in wanted.items():
-        trigger = CronTrigger.from_crontab(cron, timezone="UTC")
+        trigger = CrontabTrigger(cron)
         if job_id in existing:
             _scheduler.reschedule_job(job_id, trigger=trigger)
         else:
@@ -265,6 +281,7 @@ def reload_jobs() -> None:
                 args=[sid],
                 max_instances=1,
                 coalesce=True,
+                misfire_grace_time=300,  # the default drops a tick that is one second late
             )
     log.info("scheduler synced: %d cron job(s)", len(wanted))
 
