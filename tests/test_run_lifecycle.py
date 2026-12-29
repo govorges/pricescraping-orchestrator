@@ -284,3 +284,5 @@ def test_only_workers_heard_from_lately_count_as_online(client, catalog, monkeyp
     monkeypatch.setattr("orchestrator.queue.CONSUMER_ONLINE_MS", -1)
     assert stream_stats()["consumers"] == 0
     assert "none running" in client.get("/").get_data(as_text=True)
+    catalog.set("scrape.jobs.online:idle-one", "n1", ex=60)  # up, but never given a job
+    assert stream_stats()["consumers"] == 1
