@@ -1,0 +1,102 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}Detection rules{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='activity.css') }}">{% endblock %}
+{% block lead %}Checked after every run, each vendor against its own history. What a rule flags lands in <a href="{{ url_for('activity.review') }}">To review</a>.{% endblock %}
+{% block tabs %}{{ ui.tabs(activity_tabs('rules'), 'Views of activity') }}{% endblock %}
+
+{% macro num(kind, field, label, step=1, unit='') -%}
+<label class="fld">{{ label }}
+  <input type="number" min="0" step="{{ step }}" name="{{ kind }}.{{ field }}" value="{{ rules[kind][field] }}"{% if unit %} aria-description="{{ unit }}"{% endif %}>
+</label>
+{%- endmacro %}
+
+{% macro choice(kind, field, label, options) -%}
+<label class="fld{{ ' wide' if field == 'action' }}">{{ label }}
+  <select name="{{ kind }}.{{ field }}">
+    {% for value, text in options %}<option value="{{ value }}"{{ ' selected' if rules[kind][field] == value }}>{{ text }}</option>{% endfor %}
+  </select>
+</label>
+{%- endmacro %}
+
+{# One rule: its switch, what it looks for, its numbers (the caller's body) and how often it fires. #}
+{% macro rule(kind, name, what) -%}
+<section class="sec rule" id="rule-{{ kind }}">
+  <input type="hidden" name="{{ kind }}.present" value="1">
+  <div class="sec-head"><h2>{{ name }}</h2>
+    <span class="lbl">{{ raised.get(kind, 0) }} flagged in the last {{ days }} days{% if raised.get(kind) %} · <a href="{{ url_for('activity.review', kind=kind) }}">see the open ones</a>{% endif %}</span>
+    <div class="tools"><label class="check"><input type="checkbox" name="{{ kind }}.enabled"{{ ' checked' if rules[kind].enabled }}> Switched on</label></div>
+  </div>
+  <div class="stack">
+    <p class="lbl">{{ what }}</p>
+    <div class="pair">{{ caller() }}</div>
+    {% if preview %}<p><b class="num">{{ preview[kind] }}</b> would have been flagged in the last {{ preview.days }} days with these settings.</p>{% endif %}
+  </div>
+</section>
+{%- endmacro %}
+
+{% set flag = ('flag', 'Put it in To review') %}
+{% block body %}
+<div class="cols">
+  <div class="main">
+    {% if preview %}
+    <div class="notice"><i class="dot warn"></i><div class="body"><b>These settings are not saved yet</b>
+      <div class="lbl">Each rule shows what it would have flagged over the last {{ preview.days }} days{% if scope != 'default' %} for this category's products{% endif %}. Nothing was flagged or changed.</div></div></div>
+    {% endif %}
+    <form class="form" style="max-width:none" method="post" action="{{ url_for('activity.rules_save') }}">
+      <input type="hidden" name="scope" value="{{ scope }}">
+
+      {% call rule('target', 'Target price', "A listing comes down to its product's target price, or first appears at or below it. Auctions and listings below the outlier line don't count. The target is set in each product's settings.") %}
+        {{ choice('target', 'action', 'When it flags', [flag, ('log', 'Only note it (alerts are still sent)')]) }}
+      {% endcall %}
+
+      {% call rule('outlier', 'Outlier listing', "One kept listing priced far from its run's median: usually not the product at all, such as a box only or a whole PC.") %}
+        {{ num('outlier', 'low_pct', "Flag below this share of the run's median, in %") }}
+        {{ num('outlier', 'high_pct', "Flag above this share of the run's median, in %") }}
+        {{ choice('outlier', 'auctions', 'Auctions, whose opening bids are meant to be low', [('never', 'Skip them'), ('always', 'Check them too')]) }}
+        {{ choice('outlier', 'action', 'When it flags', [flag, ('hide', 'Put it in To review and hide the listing')]) }}
+      {% endcall %}
+
+      {% call rule('move', 'Median move', "A run's median jumps away from the vendor's recent median by more than usual, or climbs or falls steadily for several runs.") %}
+        {{ num('move', 'window_days', 'Compare with the median of this many days') }}
+        {{ num('move', 'min_pct', 'Flag a move of more than, in %') }}
+        {{ num('move', 'swing_multiple', "…that is also this many times the product's usual swing", 0.5) }}
+        {{ num('move', 'sustained_runs', 'Also flag a steady move over this many runs in a row') }}
+        {{ choice('move', 'action', 'When it flags', [flag, ('exclude', 'Put it in To review and leave the run out of the trend')]) }}
+      {% endcall %}
+
+      {% call rule('cut', 'Price cut', "A buy-now listing that got meaningfully cheaper and now sits near the run's median or below it: a reason to buy, not a data problem.") %}
+        {{ num('cut', 'min_pct', 'Flag a drop between runs of more than, in %') }}
+        {{ num('cut', 'near_median_pct', "…that ends within this share of the run's median, in %") }}
+        {{ choice('cut', 'action', 'When it flags', [flag, ('log', 'Only note it')]) }}
+      {% endcall %}
+
+      {% call rule('health', 'Scrape health', "A run that finished without an error but kept far fewer listings than usual, which mostly means the vendor's page changed.") %}
+        {{ num('health', 'kept_pct', 'Flag a run keeping less than this share of its usual listings, in %') }}
+        {{ num('health', 'dropped_pct', '…or leaving out more than this share of what it found, in %') }}
+        {{ choice('health', 'action', 'When it flags', [('exclude', 'Put it in To review and leave the run out of the trend'), flag]) }}
+      {% endcall %}
+
+      <div class="foot">
+        <button class="btn pri" type="submit" name="intent" value="save">Save the rules</button>
+        <button class="btn" type="submit" name="intent" value="test">Try them on the last {{ days }} days</button>
+      </div>
+    </form>
+  </div>
+
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>These rules are for</h2></div>
+      <a class="line" href="{{ url_for('activity.rules') }}"{% if scope == 'default' %} aria-current="true"{% endif %}>
+        <span class="grow">{% if scope == 'default' %}<b>Every product</b>{% else %}Every product{% endif %}</span><span class="lbl">the defaults</span></a>
+      {% for c in categories %}
+      <a class="line" href="{{ url_for('activity.rules', scope=c.id) }}"{% if scope == c.id %} aria-current="true"{% endif %}>
+        <span class="grow">{% if scope == c.id %}<b>{{ c.name or c.id }}</b>{% else %}{{ c.name or c.id }}{% endif %}</span>
+        <span class="lbl">{{ 'its own settings' if c.id in overridden else 'follows the defaults' }}</span></a>
+      {% endfor %}
+    </section>
+    <p class="lbl">{% if scope == 'default' %}{% if categories %}A category can have settings of its own; pick it above.{% else %}Once there are categories, each can have settings of its own.{% endif %}{% else %}Only what differs from the defaults is kept for this category, so later changes to the defaults still reach it.{% endif %}</p>
+    <p class="lbl">Saved rules apply to runs from now on. Flags already raised stay as they are.</p>
+  </aside>
+</div>
+{% endblock %}

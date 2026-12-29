@@ -31,7 +31,7 @@ def anomaly_event(a: Anomaly, product: str, settings: Settings) -> dict[str, Any
             return None
     return _event(
         settings, kind=a.kind, severity=a.severity, title=f"{product}: {a.title}", summary=a.summary,
-        path=f"/anomalies?id={a.id}&status={a.status}",
+        path=f"/activity/runs/{a.job_id}",
         product=a.query_object_id, vendor=a.vendor_id, link=(a.details or {}).get("link"),
     )
 
@@ -41,7 +41,7 @@ def dead_runs_event(jobs: list[Job], settings: Settings) -> dict[str, Any]:
     return _event(
         settings, kind="dead_runs", severity="high",
         title=f"{len(jobs)} run{'s' if len(jobs) != 1 else ''} failed for good",
-        summary=f"{what}. {jobs[0].error_message or ''}".strip(), path="/runs?status=dead",
+        summary=f"{what}. {jobs[0].error_message or ''}".strip(), path="/activity?show=gave-up",
     )
 
 

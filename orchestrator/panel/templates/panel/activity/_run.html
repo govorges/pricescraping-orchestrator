@@ -1,0 +1,41 @@
+{# One run, as the timeline's rail and the run page both describe it. d: activity_runs.Detail #}
+{% import "panel/_parts.html" as ui %}
+
+{# Label/value facts about the run. #}
+{% macro facts(d) -%}
+{% set job = d.job %}
+<dl class="kv">
+  <dt>Product</dt><dd><a href="{{ url_for('prices.product', qid=job.query_object_id) }}"><b>{{ pname(job.query_object_id) }}</b></a></dd>
+  <dt>Vendor</dt><dd><a href="{{ url_for('fleet.vendor', identifier=job.vendor_id) }}"><b>{{ vname(job.vendor_id) }}</b></a></dd>
+  <dt>Worker</dt><dd>{% if d.node %}<a href="{{ url_for('fleet.index') }}#node-{{ d.node }}"><b>{{ d.node }}</b></a>{% elif d.view.open %}None yet{% else %}Not recorded{% endif %}</dd>
+  <dt>Started by</dt><dd>{{ d.started_by }}{% if d.origin %} · <a href="{{ url_for('activity.schedules', edit=('product:' if job.schedule_id else 'category:') ~ d.origin.id) }}">{{ d.origin.cron | cron_words }}</a>{% endif %}</dd>
+  <dt>Queued</dt><dd>{{ ui.when(job.created_at) }}</dd>
+  {% if job.result_at %}<dt>Finished</dt><dd>{{ ui.when(job.result_at) }}{% if job.duration_ms is not none %} · took {{ job.duration_ms | duration }}{% endif %}</dd>{% endif %}
+  {% if job.attempt and job.attempt > 1 %}<dt>Attempt</dt><dd>{{ job.attempt }}</dd>{% endif %}
+  {% if d.obs and not d.view.failed %}
+  <dt>Listings</dt><dd>{{ d.obs.listings_found }} found, {{ d.obs.listings_kept }} kept</dd>
+  <dt>Prices</dt><dd>{% if d.obs.price_median is not none %}median {{ d.obs.price_median | money }}{% if d.obs.price_low is not none %} · lowest {{ d.obs.price_low | money }}{% endif %}{% else %}none recorded{% endif %}</dd>
+  {% else %}
+  <dt>Outcome</dt><dd>{{ d.view.result }}</dd>
+  {% endif %}
+  {% if d.view.excluded %}<dt>Trend</dt><dd>Left out of the price trend</dd>{% endif %}
+</dl>
+{%- endmacro %}
+
+{# Everything that can be done to the run. next: where the buttons come back to (default: here). #}
+{# open_new: after Run again, go to the new run instead of coming back. #}
+{% macro buttons(d, next=None, small=False, open_new=False) -%}
+{% set cls = 'btn sm' if small else 'btn' %}
+{% if d.view.open %}
+{{ ui.post(url_for('activity.run_cancel', job_id=d.job.job_id), 'Cancel the run', cls ~ ' danger', confirm='Cancel this run and take it off the queue?', next=next) }}
+{% else %}
+{{ ui.post(url_for('activity.run_again', job_id=d.job.job_id), 'Run again', cls ~ ' pri', fields={'open': '1'} if open_new else {}, next=next, title='Run this product at this vendor again now') }}
+{% endif %}
+{% if d.obs and (d.obs.excluded or not d.view.failed) %}
+{% if d.obs.excluded %}
+{{ ui.post(url_for('activity.run_trend', job_id=d.job.job_id), 'Put back in the trend', cls, fields={'include': '1'}, next=next) }}
+{% else %}
+{{ ui.post(url_for('activity.run_trend', job_id=d.job.job_id), 'Leave out of the trend', cls, confirm="Leave this run out of the price trend? The product's price, charts and cost per frame will skip it.", next=next) }}
+{% endif %}
+{% endif %}
+{%- endmacro %}

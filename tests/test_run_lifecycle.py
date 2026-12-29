@@ -115,7 +115,8 @@ def test_dead_letter_reason_reaches_the_run_and_it_can_be_retried(client, catalo
     assert _reconcile() == [job_id]
     assert _reconcile() == []  # reported once
     assert _job(job_id).error_message == "max_attempts_exceeded"
-    assert "Retry" in client.get("/runs?status=dead").get_data(as_text=True)
+    gave_up = client.get("/activity?show=gave-up").get_data(as_text=True)
+    assert ">Retry<" in gave_up and f'value="dead:{entry}"' in gave_up
 
     r = client.post(f"/api/v1/deadletter/{entry}/retry")
     assert r.status_code == 202
@@ -131,7 +132,11 @@ def test_dead_letter_reason_reaches_the_run_and_it_can_be_retried(client, catalo
 def test_clearing_the_dead_letter_stream(client, catalog):
     _dead_letter(catalog, _start())
     assert client.delete("/api/v1/deadletter").get_json() == {"removed": 1}
-    assert client.post("/deadletter/clear").status_code == 302
+    _dead_letter(catalog, _start())
+    _dead_letter(catalog, _start())
+    r = client.post("/attention/act", data={"key": "dead", "action": "discard", "next": "/activity?show=gave-up"})
+    assert r.status_code == 303 and r.location == "/activity?show=gave-up"
+    assert catalog.xlen("scrape.jobs.deadletter") == 0
 
 
 def test_purge_leaves_runs_in_progress_alone(client, catalog):
@@ -144,9 +149,34 @@ def test_purge_leaves_runs_in_progress_alone(client, catalog):
 
 def test_rerun_from_the_run_page(client, catalog):
     job_id = _start()
-    r = client.post(f"/runs/{job_id}/rerun")
-    assert r.status_code == 302 and job_id not in r.location
+    r = client.post(f"/activity/runs/{job_id}/again", data={"open": "1", "next": f"/activity/runs/{job_id}"})
+    assert r.status_code == 303 and r.location.startswith("/activity/runs/") and job_id not in r.location
     assert catalog.xlen("scrape.jobs") == 2
+    fresh = _job(r.location.rsplit("/", 1)[1])
+    assert (fresh.status, fresh.scheduled_by, fresh.schedule_id) == ("queued", "panel:rerun", 1)
+
+    r = client.post(f"/activity/runs/{job_id}/again", data={"next": f"/activity?run={job_id}"})
+    assert r.location == f"/activity?run={job_id}"  # from the timeline's rail: stay there
+    assert catalog.xlen("scrape.jobs") == 3
+
+
+def test_cancel_from_the_panel(client, catalog):
+    job_id = _start()
+    assert ">Cancel<" in client.get("/activity").get_data(as_text=True)
+    r = client.post(f"/activity/runs/{job_id}/cancel")
+    assert r.status_code == 303 and r.location == "/activity"
+    assert _job(job_id).status == "canceled" and catalog.xlen("scrape.jobs") == 0
+    client.post(f"/activity/runs/{job_id}/cancel")  # already over: said on the page, nothing changes
+    assert _job(job_id).status == "canceled"
+
+
+def test_clear_the_queue_from_the_panel(client, catalog):
+    running, waiting = _start(), _start()
+    _claim(catalog)
+    assert "Clear the queue" in client.get("/activity").get_data(as_text=True)
+    assert client.post("/activity/queue/clear").status_code == 303
+    assert _job(waiting).status == "canceled" and _job(running).status != "canceled"
+    assert catalog.xlen("scrape.jobs") == 1
 
 
 def test_failed_enqueue_leaves_no_row_behind(client, catalog, monkeypatch):
@@ -156,7 +186,8 @@ def test_failed_enqueue_leaves_no_row_behind(client, catalog, monkeypatch):
         raise ConnectionError("redis down")
 
     monkeypatch.setattr("orchestrator.queue.enqueue", down)
-    client.post(f"/runs/{job_id}/rerun")
+    r = client.post(f"/activity/runs/{job_id}/again")
+    assert r.status_code == 303 and r.location == f"/activity/runs/{job_id}"
     with session_scope() as db:
         assert db.query(Job).count() == 1
 
@@ -194,16 +225,20 @@ def test_disabled_vendor_is_not_scraped(catalog):
 
 
 def test_pause_resume_and_edit_a_schedule(client, catalog):
-    client.post("/schedules/1/update", data={"enabled": "0"})
+    client.post("/activity/schedules/product/1/update", data={"enabled": "0"})
     with session_scope() as db:
         assert db.get(Schedule, 1).enabled is False
-    client.post("/schedules/1/update", data={"cron": "*/5 * * * *"})
-    client.post("/schedules/1/update", data={"cron": "nonsense"})
-    client.post("/schedules/category/1/update", data={"cron": "1 2 * * *", "enabled": "1"})
+        assert db.get(Schedule, 1).options == {"max_pages": 2}  # the switch alone changes nothing else
+    client.post("/activity/schedules/product/1/update", data={"cron": "*/5 * * * *"})
+    client.post("/activity/schedules/product/1/update", data={"cron": "nonsense"})
+    client.post("/activity/schedules/product/1/update", data={"cron": "custom", "cron_custom": "also nonsense"})
+    client.post("/activity/schedules/category/1/update", data={"cron": "custom", "cron_custom": "1 2 * * *", "enabled": "1"})
     with session_scope() as db:
         assert db.get(Schedule, 1).cron == "*/5 * * * *"
         assert db.get(Schedule, 1).enabled is False  # editing the cron doesn't resume it
         assert db.get(CategorySchedule, 1).cron == "1 2 * * *"
+    assert client.post("/activity/schedules/product/99/update", data={"enabled": "1"}).status_code == 404
+    assert client.post("/activity/schedules/weekly/1/update", data={"enabled": "1"}).status_code == 404
 
 
 @pytest.mark.parametrize("path", ["/api/v1/vendors/v", "/api/v1/categories/c"])
@@ -279,10 +314,11 @@ def test_live_scheduler_registers_and_drops_schedules(settings, catalog):
 def test_only_workers_heard_from_lately_count_as_online(client, catalog, monkeypatch):
     _start()
     _claim(catalog)
+    online = '<dt>Workers online</dt><dd><span class="num">{}</span>'
     assert stream_stats()["consumers"] == 1  # nothing provisioned it, and it still counts
-    assert "none running" not in client.get("/").get_data(as_text=True)
+    assert online.format(1) in client.get("/activity").get_data(as_text=True)
     monkeypatch.setattr("orchestrator.queue.CONSUMER_ONLINE_MS", -1)
     assert stream_stats()["consumers"] == 0
-    assert "none running" in client.get("/").get_data(as_text=True)
+    assert online.format(0) in client.get("/activity").get_data(as_text=True)
     catalog.set("scrape.jobs.online:idle-one", "n1", ex=60)  # up, but never given a job
     assert stream_stats()["consumers"] == 1

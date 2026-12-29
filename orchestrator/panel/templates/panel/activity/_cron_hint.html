@@ -1,0 +1,2 @@
+{% import "panel/_parts.html" as ui %}
+{% if times %}Next: {% for t in times %}{{ ui.when(t) }}{% if not loop.last %} · {% endif %}{% endfor %}{% elif problem %}<span class="crit">{{ problem }}</span>{% endif %}
