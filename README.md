@@ -316,9 +316,9 @@ orchestrator/
   timeutil.py        as_utc() / iso_utc(): stamp UTC back on SQLite-naive datetimes
   provisioning/      base (interface) · local (Docker SDK) · portainer · salad (REST) · sync (node rows)
   api/               ingest · vendors · categories · queries · schedules · jobs ·
-                     listings · tracked · nodes · stats
+                     listings · tracked · nodes · stats · metrics
   ui/                views.py + Jinja templates + vendored htmx / uPlot
-migrations/          Alembic (0001_initial · 0002_listing_hidden · 0003_categories_and_tracking)
+migrations/          Alembic
 config/              seed.example.json
 scripts/             seed_db.py · mock_worker.py
 tests/               offline unit + contract tests
