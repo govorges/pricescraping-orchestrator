@@ -253,6 +253,10 @@ each vendor compared only with its own history. Rules are tuned on `/anomalies/r
 Runs from before the checks existed can be checked once with
 `python scripts/backfill_anomalies.py` (after `alembic upgrade head`).
 
+Keyboard: `Ctrl K` jumps to any product, vendor or page; `/` focuses the page's filter; on Anomalies,
+`J` / `K` move through the list and `E` dismisses. Fonts are bundled: Ubuntu (Ubuntu Font Licence) and
+JetBrains Mono (SIL Open Font License).
+
 **JSON API (`/api/v1`):**
 
 | method + path | |
