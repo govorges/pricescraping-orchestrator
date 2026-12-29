@@ -9,7 +9,7 @@ import respx
 
 from orchestrator import alerts
 from orchestrator.db import session_scope
-from orchestrator.models import Anomaly, Category, QueryObject, TrackedListing
+from orchestrator.models import Anomaly, Category, Job, QueryObject, TrackedListing
 
 HOOK = "http://hook.test/x"
 
@@ -54,7 +54,7 @@ def test_reaching_the_target_price_alerts_once(client, sent):
     [event] = sent
     assert event["kind"] == "target" and event["link"] == "https://v.test/itm/0"
     assert "RTX 5090" in event["text"] and "$950" in event["text"]
-    assert event["url"].startswith("https://panel.test/anomalies?id=")
+    assert event["url"] == "https://panel.test/activity/runs/j2"  # the run's page, where it is settled
     assert json.dumps(event)  # serialisable as-is
 
     _ingest(client, "j3", 940, 1300, hours=2)  # still within target: already told
@@ -78,14 +78,28 @@ def test_no_target_no_alert(client, sent):
     assert sent == []
 
 
-def test_target_page_and_rules_render(client, sent):
+def test_alert_links_open_pages_that_exist(client, sent, settings):
+    """The address an alert carries shows the thing it is about."""
+    _product()
+    _ingest(client, "j1", 950)
+    [event] = sent
+    page = client.get(event["url"].removeprefix("https://panel.test")).get_data(as_text=True)
+    assert "listing at $950, within your $1,000 target" in page
+
+    dead = alerts.dead_runs_event([Job(job_id="j9", vendor_id="v", query_object_id="q", error_message="gone")], settings)
+    assert dead["url"] == "https://panel.test/activity?show=gave-up"
+    assert client.get("/activity?show=gave-up").status_code == 200
+
+
+def test_target_shows_in_review_and_rules_render(client, sent):
     _product()
     _ingest(client, "j1", 950)
     with session_scope() as db:
         aid = db.query(Anomaly).one().id
-    html = client.get(f"/anomalies?id={aid}").get_data(as_text=True)
-    assert "Your target" in html and "$1,000" in html
-    assert "target price" in client.get("/anomalies/rules").get_data(as_text=True)
+    page = client.get("/activity/review?kind=target").get_data(as_text=True)
+    assert f'data-key="anomaly:{aid}"' in page
+    assert "RTX 5090: listing at $950, within your $1,000 target" in page
+    assert "Target price" in client.get("/activity/rules").get_data(as_text=True)
 
 
 def test_severity_threshold(settings):

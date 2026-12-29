@@ -1,0 +1,142 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}Schedules{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='activity.css') }}">{% endblock %}
+{% set on = rows | selectattr('up.enabled') | list | length %}
+{% block lead %}{% if rows %}{{ on }} switched on{% if rows | length - on %} · {{ rows | length - on }} switched off{% endif %}. Times are in UTC. A schedule waits while its last run is still going.{% else %}Nothing runs by itself yet.{% endif %}{% endblock %}
+{% block actions %}{% if editing %}<a class="btn pri" href="{{ url_for('activity.schedules', product=product.id if product else none, category=category.id if category else none) }}#new">New schedule</a>{% else %}<a class="btn pri" href="#new">New schedule</a>{% endif %}{% endblock %}
+{% block tabs %}{{ ui.tabs(activity_tabs('schedules'), 'Views of activity') }}{% endblock %}
+
+{# The fields both the new-schedule form and the edit form have. v: where the values come from #}
+{% macro cadence_fields(cron, max_listings, max_pages, name, options) %}
+{% set known = presets | map('first') | list %}
+<label class="fld">How often
+  <select name="cron" hx-get="{{ url_for('activity.cron_hint') }}" hx-trigger="change, load" hx-include="[name=cron_custom]" hx-target="#cron-hint">
+    {% for value, label in presets %}<option value="{{ value }}"{{ ' selected' if cron == value }}>{{ label }}</option>{% endfor %}
+    <option value="custom"{{ ' selected' if cron and cron not in known }}>Something else</option>
+  </select>
+</label>
+<label class="fld for-custom">Cron expression
+  <input class="mono" name="cron_custom" value="{{ cron if cron and cron not in known else '' }}" placeholder="0 */6 * * *" autocomplete="off" spellcheck="false"
+         hx-get="{{ url_for('activity.cron_hint') }}" hx-trigger="input changed delay:300ms" hx-include="[name=cron]" hx-target="#cron-hint">
+  <span class="hint">Five fields, in UTC: minute, hour, day, month, weekday. Used when "Something else" is chosen.</span>
+</label>
+<p class="lbl" id="cron-hint" aria-live="polite"></p>
+<div class="pair">
+  <label class="fld">Most listings per run<input type="number" name="max_listings" min="1" step="1" value="{{ max_listings }}" placeholder="worker's default"></label>
+  <label class="fld">Most result pages<input type="number" name="max_pages" min="1" step="1" value="{{ max_pages }}" placeholder="worker's default"></label>
+</div>
+<details{{ ' open' if name or options }}>
+  <summary>More options</summary>
+  <div class="stack" style="margin-top:10px">
+    <label class="fld">Name <span class="hint">Optional, for your own reference.</span><input name="name" value="{{ name }}" autocomplete="off"></label>
+    <label class="fld">Extra options for the worker, as JSON
+      <textarea class="mono" name="options" placeholder='{"headless": true, "request_delay_ms": 1500}' spellcheck="false">{{ options }}</textarea>
+      <span class="hint">engine, headless, nav_timeout_ms, request_delay_ms, challenge_retries. Anything left out uses the worker's default.</span>
+    </label>
+  </div>
+</details>
+{% endmacro %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    {% if product or category %}
+    <div class="pills" aria-label="Filters">
+      <span class="lbl">Only schedules that run</span>
+      <a class="pill on" href="{{ url_for('activity.schedules') }}" title="Show every schedule">{{ (product.content or product.id) if product else (category.name or category.id) }} <span aria-hidden="true">×</span><span class="sr">, remove this filter</span></a>
+    </div>
+    {% endif %}
+    <section class="sec">
+      <div class="sec-head"><h2>{{ 'Its schedules' if product or category else 'Every schedule' }}</h2><span class="lbl">soonest first, then the ones switched off</span></div>
+      {% if rows %}
+      <div class="scroll"><table class="t stack-sm">
+        <thead><tr><th>What</th><th>Where</th><th>How often</th><th>Next</th><th>State</th><th></th></tr></thead>
+        <tbody>
+          {% for r in rows %}{% set s = r.up %}
+          <tr{% if editing and editing.key == r.key %} class="sel"{% endif %}>
+            <th scope="row"><a href="{{ s.target_url }}">{{ s.what }}</a>{% if s.scope %} <span class="lbl" style="font-weight:400">· {{ s.scope }}</span>{% endif %}
+              {%- if r.source.name %}<div class="lbl" style="font-weight:400">{{ r.source.name }}</div>{% endif %}</th>
+            <td>{% if r.source.vendor %}<a href="{{ url_for('fleet.vendor', identifier=r.source.vendor_id) }}">{{ s.where }}</a>{% if r.vendor_off %}<div class="lbl warn">vendor is paused</div>{% endif %}{% else %}Every vendor that is on{% endif %}</td>
+            <td><span title="{{ s.cron }} (UTC)">{{ s.words[0] | upper }}{{ s.words[1:] }}</span>
+              {%- set o = r.source.options or {} %}{% if o.max_listings or o.max_pages %}<div class="lbl">{% if o.max_listings %}up to {{ o.max_listings }} listings{% endif %}{% if o.max_listings and o.max_pages %}, {% endif %}{% if o.max_pages %}{{ o.max_pages }} page{{ 's' if o.max_pages != 1 }}{% endif %}</div>{% endif %}</td>
+            <td>{% if s.enabled and not r.vendor_off %}<span class="num">{{ s.at | until }}</span>{% else %}<span class="lbl">—</span>{% endif %}
+              {%- if r.source.last_run_at %}<div class="lbl">last {{ r.source.last_run_at | ago }}</div>{% endif %}</td>
+            <td>{{ ui.state('ok' if s.enabled and not r.vendor_off else ('warn' if s.enabled else 'idle'), 'On' if s.enabled else 'Off') }}</td>
+            <td class="r"><div class="actions" style="justify-content:flex-end;flex-wrap:nowrap">
+              {{ ui.post(url_for('activity.schedule_update', kind=s.kind, sid=s.id), 'Switch off' if s.enabled else 'Switch on', 'btn sm', fields={'enabled': '0' if s.enabled else '1'}) }}
+              {{ ui.post(s.run_url, 'Run now', 'btn sm') }}
+              <a class="btn sm" href="{{ url_for('activity.schedules', product=product.id if product else none, category=category.id if category else none, edit=r.key) }}#edit">Edit</a>
+            </div></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% elif product or category %}
+      {% call ui.empty('Nothing runs it on a schedule', 'Add one with the form, or show every schedule.') %}<a class="btn" href="{{ url_for('activity.schedules') }}">Show every schedule</a>{% endcall %}
+      {% else %}
+      {{ ui.empty('No schedules yet', 'A schedule runs one product, or a whole category, at a vendor again and again. Add the first one with the form.') }}
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="rail">
+    {% if editing %}{% set src = editing.source %}
+    <section class="sec" id="edit">
+    <div class="sec-head"><h2>Edit the schedule</h2>
+      <span class="lbl"><a href="{{ editing.up.target_url }}">{{ editing.up.what }}</a>{% if editing.up.scope %}, {{ editing.up.scope }},{% endif %} at {{ editing.up.where }}</span></div>
+    <form class="form sched" method="post" action="{{ url_for('activity.schedule_update', kind=editing.up.kind, sid=editing.up.id) }}">
+      <input type="hidden" name="next" value="{{ url_for('activity.schedules', product=product.id if product else none, category=category.id if category else none) }}">
+      {{ cadence_fields(src.cron, (src.options or {}).get('max_listings', ''), (src.options or {}).get('max_pages', ''), src.name, editing.extra_options) }}
+      <div class="foot">
+        <button class="btn pri" type="submit">Save changes</button>
+        <a class="btn" href="{{ url_for('activity.schedules', product=product.id if product else none, category=category.id if category else none) }}">Cancel</a>
+      </div>
+    </form>
+    <div style="margin-top:18px">
+    {{ ui.post(url_for('activity.schedule_delete', kind=editing.up.kind, sid=editing.up.id), 'Delete the schedule', 'btn danger',
+               confirm='Delete this schedule? ' ~ editing.up.what ~ ' will no longer run at ' ~ editing.up.where ~ ' by itself. Past runs stay.',
+               next=url_for('activity.schedules', product=product.id if product else none, category=category.id if category else none)) }}
+    </div>
+    </section>
+    {% else %}
+    {% set kind = draft.kind or ('category' if category else 'product') %}
+    <section class="sec" id="new">
+    <div class="sec-head"><h2>New schedule</h2></div>
+    <form class="form sched" method="post" action="{{ url_for('activity.schedule_create') }}">
+      <input type="hidden" name="next" value="{{ draft.next or here() }}">
+      <fieldset style="gap:0">
+        <legend class="sr">What it runs</legend>
+        <div class="choice">
+          <label class="check"><input type="radio" name="kind" value="product"{{ ' checked' if kind != 'category' }}> One product</label>
+          <label class="check"><input type="radio" name="kind" value="category"{{ ' checked' if kind == 'category' }}{{ ' disabled' if not categories }}> A whole category</label>
+        </div>
+      </fieldset>
+      {% set picked_product = draft.query_object_id or (product.id if product else '') %}
+      <label class="fld for-product">Product
+        <select name="query_object_id">
+          {% for id, content in products %}<option value="{{ id }}"{{ ' selected' if id == picked_product }}>{{ content or id }}</option>{% else %}<option value="">No products yet</option>{% endfor %}
+        </select>
+      </label>
+      {% set picked_category = draft.category_id or (category.id if category else (product.category_id if product else '')) %}
+      <label class="fld for-category">Category
+        <select name="category_id">
+          {% for c in categories %}<option value="{{ c.id }}"{{ ' selected' if c.id == picked_category }}>{{ c.name or c.id }} ({{ c.queries | length }} product{{ 's' if c.queries | length != 1 }})</option>{% else %}<option value="">No categories yet</option>{% endfor %}
+        </select>
+      </label>
+      <label class="fld">Vendor
+        <select name="vendor_id">
+          <option value="">Every vendor that is on</option>
+          {% for v in vendors %}<option value="{{ v.identifier }}"{{ ' selected' if v.identifier == draft.vendor_id }}>{{ v.name or v.identifier }}{{ ' (paused)' if not v.enabled }}</option>{% endfor %}
+        </select>
+        <span class="hint for-product">For one product, every vendor makes one schedule for each vendor that is on now.</span>
+      </label>
+      {{ cadence_fields(draft.cron_custom or draft.cron or '0 */6 * * *', draft.max_listings or '', draft.max_pages or '', draft.name or '', draft.options or '') }}
+      <label class="check"><input type="checkbox" name="enabled"{{ ' checked' if not draft or draft.enabled }}> Switched on</label>
+      <div class="foot"><button class="btn pri" type="submit">Add the schedule</button></div>
+    </form>
+    </section>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}
