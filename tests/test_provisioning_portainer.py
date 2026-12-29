@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 
@@ -18,6 +19,7 @@ class FakePortainer:
         self.containers: dict[int, dict[str, dict]] = {7: {}, 8: {}}
         self.images = {7: {"w:1"}, 8: {"w:1"}}
         self.registry = {"reg.test:5000/w:2"}
+        self.private = {"ghcr.io/me/w:1": 4}  # image -> id of the registry login it needs
         self.offline: set[int] = set()
         self.fail_start = False
         self._n = 0
@@ -28,6 +30,8 @@ class FakePortainer:
         if path == "/api/endpoints":
             envs = [{"Id": i, "Name": n, "Type": 2} for i, n in self.envs.items()]
             return httpx.Response(200, json=[*envs, {"Id": 1, "Name": "k8s", "Type": 5}])
+        if path.endswith("/registries"):
+            return httpx.Response(200, json=[{"Id": 3, "URL": "ghcr.io"}, {"Id": 4, "URL": "ghcr.io/me"}, {"Id": 5, "URL": "docker.io"}])
         env, rest = re.fullmatch(r"/api/endpoints/(\d+)/docker(/.*)", path).groups()
         env = int(env)
         if env in self.offline:
@@ -49,6 +53,13 @@ class FakePortainer:
         if rest == "/images/create":
             stream = {"content-type": "application/json"}  # what Docker calls its line-by-line progress
             image = f"{q['fromImage']}:{q['tag']}"
+            if need := self.private.get(image):
+                auth = json.loads(base64.b64decode(req.headers.get("X-Registry-Auth", "e30=")))
+                if auth != {"registryId": need}:
+                    return httpx.Response(500, json={"message": "unauthorized"})
+                self.registry.add(image)
+            else:
+                assert "X-Registry-Auth" not in req.headers
             if image not in self.registry:
                 return httpx.Response(200, headers=stream, text='{"status":"Pulling"}\r\n{"error":"pull access denied"}')
             self.images[env].add(image)
@@ -114,6 +125,11 @@ def test_scaling_keeps_image_limits_and_extra_env(provider, server, settings):
 def test_missing_image_is_pulled(provider, server):
     provider.create_node(NodeSpec(image="reg.test:5000/w:2", name="a", target="n1"))
     assert "reg.test:5000/w:2" in server.images[7]
+
+
+def test_private_image_uses_the_login_stored_in_portainer(provider, server):
+    provider.create_node(NodeSpec(image="ghcr.io/me/w:1", name="a", target="n1"))
+    assert "ghcr.io/me/w:1" in server.images[7]
 
 
 def test_unpullable_image_is_explained(provider):

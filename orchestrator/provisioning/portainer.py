@@ -13,6 +13,7 @@ can reach, not compose service names.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import uuid
@@ -168,12 +169,25 @@ class PortainerProvider(Provisioner):
         log.info("pulling %s on environment %s", image, env_id)
         # Docker answers 200 before pulling; a failure is only reported inside the stream.
         output = self._docker(
-            env_id, "POST", "/images/create", params={"fromImage": repo, "tag": tag}, timeout=900.0
+            env_id, "POST", "/images/create", params={"fromImage": repo, "tag": tag}, timeout=900.0,
+            headers=self._registry_auth(env_id, image),
         )
         if '"error"' in str(output):
             raise ProvisioningError(
                 f"image {image!r} is neither on that machine nor pullable: {str(output).strip()[-300:]}"
             )
+
+    def _registry_auth(self, env_id: int, image: str) -> dict[str, str]:
+        """Point Portainer at the registry login it stores for this image, if any. The password
+        never comes here: Portainer swaps the id for it on the way to Docker."""
+        best: dict[str, Any] = {}
+        for registry in self._request("GET", f"/endpoints/{env_id}/registries") or []:
+            url = registry.get("URL", "").removeprefix("https://").rstrip("/")
+            if url and image.startswith(f"{url}/") and len(url) > len(best.get("url", "")):
+                best = {"id": registry["Id"], "url": url}
+        if not best:
+            return {}
+        return {"X-Registry-Auth": base64.b64encode(json.dumps({"registryId": best["id"]}).encode()).decode()}
 
     def _remove(self, env_id: int, container_id: str) -> None:
         self._docker(env_id, "DELETE", f"/containers/{container_id}", params={"force": "true"})

@@ -227,6 +227,10 @@ Schedule CRUD re-syncs the live scheduler automatically.
   provisioning, or let the least busy one be used. `WORKER_IMAGE` must be on that machine or
   pullable by it, and `WORKER_ENV_REDIS_URL` / `WORKER_ENV_ORCHESTRATOR_BASE_URL` must be
   addresses it can reach. One machine being offline doesn't affect the others.
+  To use the published worker image, set `WORKER_IMAGE=ghcr.io/govorges/pricescraping-worker:<version>`.
+  It is private, so add a login in Portainer under **Registries → Add registry → Custom registry**: URL
+  `ghcr.io`, your GitHub user name, and a personal access token (classic) with only `read:packages`. If the
+  API key belongs to a non-admin user, also give that user access to the registry on each environment.
 * **`salad`** — `SaladProvider`, SaladCloud REST API
   (`https://api.salad.com/api/public`, `Salad-Api-Key` header). A node is a
   container group under `SALAD_ORG` / `SALAD_PROJECT`; `scale` PATCHes `replicas`.
