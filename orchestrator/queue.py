@@ -17,6 +17,8 @@ from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.queue")
 
+CONSUMER_ONLINE_MS = 120_000
+
 
 def build_redis(settings: Settings | None = None) -> redis.Redis:
     settings = settings or get_settings()
@@ -110,6 +112,8 @@ def stream_stats(*, client: redis.Redis | None = None, settings: Settings | None
     except redis.ResponseError:
         depth = 0
 
+    # A crashed worker stays listed in the group for good, so only count those heard from
+    # lately. A healthy one polls every few seconds, and renews its claim during long jobs.
     groups: list[dict] = []
     consumers = 0
     pending = 0
@@ -123,7 +127,10 @@ def stream_stats(*, client: redis.Redis | None = None, settings: Settings | None
                     "lag": g.get("lag"),
                 }
             )
-            consumers += int(g.get("consumers", 0) or 0)
+        consumers = sum(
+            1 for c in client.xinfo_consumers(settings.job_stream, settings.consumer_group)
+            if c["idle"] < CONSUMER_ONLINE_MS
+        )
         pending = int(client.xpending(settings.job_stream, settings.consumer_group)["pending"] or 0)
     except redis.ResponseError:  # no stream or no group yet
         pass

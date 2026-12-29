@@ -147,6 +147,7 @@ def _nav_context():
     try:
         q = _queue_stats()
         nav["queue_depth"] = q["waiting"]
+        nav["workers_up"] = q["consumers"]
         nav["deadletter"] = q.get("deadletter", 0)
         nav["redis_ok"] = "error" not in q
     except Exception:  # noqa: BLE001
@@ -154,7 +155,6 @@ def _nav_context():
     try:
         db = get_db()
         for n in db.scalars(select(Node)).all():
-            nav["workers_up"] += n.replicas_running or 0
             nav["workers_desired"] += n.replicas_desired or 0
         last = db.scalar(select(func.max(Job.result_at)))
         nav["freshness"] = _reltime(last) if last else "—"
@@ -203,14 +203,13 @@ def _vitals_context(db) -> dict:
         "queue": queue,
         "queue_depth": queue["waiting"],
         "queue_pending": queue.get("pending", 0),
-        "workers_up": sum(n.replicas_running or 0 for n in nodes),
+        "workers_up": queue["consumers"],
         "workers_desired": sum(n.replicas_desired or 0 for n in nodes),
         "jobs_24h": jobs_24h,
         "jobs_split": jobs_split,
         "obs_total": obs_total,
         "obs_spark": _sparkline(db, first_q) if first_q else [],
         "freshness": db.scalar(select(func.max(Job.result_at))),
-        "consumers": queue.get("consumers", 0),
         "deadletter": queue.get("deadletter", 0),
         "redis_error": queue.get("error"),
     }
@@ -238,9 +237,12 @@ def _attention(db, queue: dict, nodes) -> list[dict]:
             .limit(2)
         ).all()
         if latest and all((o.listings_kept or 0) == 0 for o in latest):
-            items.append({"level": "warn",
-                          "text": f"{q.content or q.id} — last {len(latest)} run(s) returned 0 kept listings",
-                          "href": "vendors"})
+            job = db.get(Job, latest[0].job_id)
+            why = {"ChallengePage": "blocked by the vendor", "NoListings": "the vendor's page may have changed"}.get(
+                job.error_type if job else None, "nothing matched")
+            runs = "last run" if len(latest) == 1 else f"last {len(latest)} runs"
+            items.append({"level": "warn", "text": f"{q.content or q.id} — {runs} kept no listings: {why}",
+                          "href": "run_detail" if job else "runs", "args": {"job_id": job.job_id} if job else {}})
     return items
 
 
@@ -260,6 +262,7 @@ def dashboard():
         nodes=nodes,
         jobs=_jobs_query(db, {"limit": 8}),
         upcoming=upcoming,
+        enabled_schedules=db.scalar(select(func.count()).select_from(Schedule).where(Schedule.enabled)),
         attention=_attention(db, vitals["queue"], nodes),
         queries=queries,
         categories=categories,

@@ -79,7 +79,7 @@
       </div>
     </nav>
     <div class="sys">
-      <div class="sys-row"><i class="dot {{ 'ok' if nav.workers_up and nav.workers_up >= nav.workers_desired else ('warn' if nav.workers_up else 'crit') }}"></i> Workers online <b>{{ nav.workers_up }} / {{ nav.workers_desired }}</b></div>
+      <div class="sys-row"><i class="dot {{ 'ok' if nav.workers_up and nav.workers_up >= nav.workers_desired else ('warn' if nav.workers_up else 'crit') }}"></i> Workers online <b>{{ nav.workers_up }}{% if nav.workers_desired %} / {{ nav.workers_desired }}{% endif %}</b></div>
       <div class="sys-row"><i class="dot {{ 'idle' if not nav.queue_depth else 'warn' }}"></i> Queue depth <b>{{ nav.queue_depth }}</b></div>
       <div class="sys-row"><i class="dot {{ 'ok' if nav.redis_ok else 'crit' }}"></i> Last result <b>{{ nav.freshness }}</b></div>
     </div>

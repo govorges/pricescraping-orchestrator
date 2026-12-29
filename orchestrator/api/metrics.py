@@ -42,7 +42,7 @@ def metrics():
     if up:
         gauge("orchestrator_queue_waiting", "Jobs no worker has picked up yet", [({}, q["waiting"])])
         gauge("orchestrator_queue_running", "Jobs held by a worker", [({}, q["pending"])])
-        gauge("orchestrator_queue_consumers", "Workers in the consumer group", [({}, q["consumers"])])
+        gauge("orchestrator_queue_consumers", "Workers heard from in the last two minutes", [({}, q["consumers"])])
         gauge("orchestrator_deadletter", "Entries in the dead-letter stream", [({}, q["deadletter"])])
 
     counts = dict(db.execute(select(Job.status, func.count()).group_by(Job.status)).all())

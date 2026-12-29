@@ -51,13 +51,13 @@
         <span class="right"><a href="{{ url_for('ui.nodes') }}">Manage →</a></span></header>
       {% include "partials/node_cards.html" %}
       <div class="capsum">
-        <span>Consumers on <span class="mono">workers</span></span><b class="tnum">{{ vitals.consumers }}</b>
+        <span>Online, including workers started elsewhere</span><b class="tnum">{{ vitals.workers_up }}</b>
         <span>Autoscale</span><b>{{ 'on' if config['SETTINGS'].autoscale_enabled else 'off' }} · target queue &lt; {{ config['SETTINGS'].autoscale_per_replica_target }}</b>
       </div>
     </div>
     <div class="panel">
       <header><h2>Next scheduled runs</h2>
-        <span class="sub">{{ upcoming | length }} enabled</span></header>
+        <span class="sub">{{ enabled_schedules }} enabled</span></header>
       <ul class="runs">
         {% for s in upcoming %}
         <li>
@@ -66,7 +66,7 @@
           <span class="eta">{{ s.next_run_at | reltime if s.next_run_at else 'not scheduled' }}</span>
           <span class="cadence mono">{{ s.cron }}</span>
           <form class="inline" method="post" action="{{ url_for('ui.run_schedule', sid=s.id) }}">
-            <button type="submit" class="ghost sm">Run</button>
+            <button type="submit" class="btn ghost sm">Run</button>
           </form>
         </li>
         {% else %}

@@ -87,7 +87,7 @@
       <td><a href="{{ url_for('ui.run_detail', job_id=j.job_id) }}" class="mono">{{ j.job_id[:8] }}</a></td>
       <td>{{ vendor_label(j.vendor_id, vmap) }}</td>
       <td>{{ query_label(j.query_object_id, qmap) }}</td>
-      <td>{{ status_badge(j.status) }}</td>
+      <td>{{ status_badge(j.status) }}{% if j.error_type %}<span class="subid">{{ j.error_type }}</span>{% endif %}</td>
       <td class="num">{{ j.duration_ms if j.duration_ms is not none else '—' }}</td>
       <td class="muted">{{ j.created_at.strftime('%Y-%m-%d %H:%M:%S') if j.created_at else '' }}</td>
       {% if show_cancel %}
@@ -95,7 +95,7 @@
         {% if j.status in ('queued', 'running') %}
         <form class="inline" method="post" action="{{ url_for('ui.cancel_job', job_id=j.job_id) }}"
               onsubmit="return confirm('Cancel run {{ j.job_id[:8] }} and remove it from the queue?')">
-          <button class="danger sm" type="submit">Cancel</button>
+          <button class="btn danger sm" type="submit">Cancel</button>
         </form>
         {% endif %}
       </td>

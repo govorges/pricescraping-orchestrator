@@ -12,11 +12,11 @@
     <span class="spark flat" data-spark="{{ vitals.queue_depth }},{{ vitals.queue_pending }},{{ vitals.queue_depth }}"></span>
   </div>
   <div class="vital">
-    <span class="lbl">Active workers {{ hint("Sum of running / desired replicas across all provisioned nodes. Below desired means a node is still spinning up or a provider is constrained.") }}</span>
-    <span class="val tnum">{{ vitals.workers_up }}<small> / {{ vitals.workers_desired }}</small></span>
+    <span class="lbl">Active workers {{ hint("Workers that contacted the queue in the last two minutes, however they were started, out of the replicas wanted on provisioned nodes.") }}</span>
+    <span class="val tnum">{{ vitals.workers_up }}{% if vitals.workers_desired %}<small> / {{ vitals.workers_desired }}</small>{% endif %}</span>
     <span class="meta">
-      {% if vitals.workers_desired and vitals.workers_up < vitals.workers_desired %}<span class="pill pill--warn"><i class="dot"></i>{{ vitals.workers_desired - vitals.workers_up }} spinning up</span>
-      {% elif vitals.workers_up %}<span class="pill pill--ok"><i class="dot"></i>at capacity</span>
+      {% if vitals.workers_desired and vitals.workers_up < vitals.workers_desired %}<span class="pill pill--warn"><i class="dot"></i>{{ vitals.workers_desired - vitals.workers_up }} missing</span>
+      {% elif vitals.workers_up %}<span class="pill pill--ok"><i class="dot"></i>online</span>
       {% else %}<span class="pill pill--crit"><i class="dot"></i>none running</span>{% endif %}
     </span>
     <span class="spark {{ 'warn' if vitals.workers_up < vitals.workers_desired else 'ok' }}"

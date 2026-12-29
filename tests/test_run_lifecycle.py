@@ -274,3 +274,13 @@ def test_live_scheduler_registers_and_drops_schedules(settings, catalog):
             assert db.get(CategorySchedule, 1).next_run_at is not None
     finally:
         scheduler.shutdown()
+
+
+def test_only_workers_heard_from_lately_count_as_online(client, catalog, monkeypatch):
+    _start()
+    _claim(catalog)
+    assert stream_stats()["consumers"] == 1  # nothing provisioned it, and it still counts
+    assert "none running" not in client.get("/").get_data(as_text=True)
+    monkeypatch.setattr("orchestrator.queue.CONSUMER_ONLINE_MS", -1)
+    assert stream_stats()["consumers"] == 0
+    assert "none running" in client.get("/").get_data(as_text=True)
