@@ -9,7 +9,8 @@ from pathlib import Path
 from orchestrator.db import session_scope
 from orchestrator.listing_activity import active_counts
 from orchestrator.models import Job, QueryObject, Vendor
-from orchestrator.panel.activity_runs import drop_group, listings, observation
+from orchestrator.panel.activity_runs import listings, observation
+from orchestrator.panel.fmt import drop_group
 
 RESULT = json.loads(
     (Path(__file__).parent / "fixtures" / "scrape_result.example.json").read_text(encoding="utf-8")

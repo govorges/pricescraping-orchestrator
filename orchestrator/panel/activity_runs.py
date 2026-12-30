@@ -19,7 +19,7 @@ from orchestrator.models import (
     Schedule,
     TrackedListing,
 )
-from orchestrator.panel import attention, runview, workers
+from orchestrator.panel import attention, fmt, runview, workers
 from orchestrator.runs import OPEN_STATUSES
 from orchestrator.settings import Settings
 
@@ -93,24 +93,6 @@ class Listings:
         return sum(1 for k in self.kept if k.listing.tracked_listing_id and not k.new)
 
 
-def drop_group(reason: str | None) -> str:
-    """A short label for why a listing was left out, so a run's drops can be summed up."""
-    r = reason or ""
-    if r.startswith("excluded_phrases_found"):
-        return "excluded phrase"
-    if r.startswith("phrases_not_found"):
-        return "search phrase missing"
-    if r.startswith("missing required field"):
-        return "missing details"
-    if r.startswith("condition_for_parts"):
-        return "sold for parts"
-    if "not greater than MinimumValue" in r:
-        return "below your minimum price"
-    if "MaximumValue" in r:
-        return "above your maximum price"
-    return r.split(":")[0][:40] or "other"
-
-
 def _previous_clean_runs(db: Session, obs: PriceObservation, n: int) -> list[PriceObservation]:
     """Up to ``n`` runs of the same product at the same vendor just before this one, newest
     first. Failed runs, and runs left out of the trend, prove nothing about what was listed."""
@@ -164,7 +146,7 @@ def listings(db: Session, job: Job, obs: PriceObservation | None) -> Listings:
     dropped = db.scalars(select(DroppedListing).where(DroppedListing.job_id == job.job_id).order_by(DroppedListing.id)).all()
     groups: dict[str, int] = {}
     for d in dropped:
-        groups[drop_group(d.reason)] = groups.get(drop_group(d.reason), 0) + 1
+        groups[fmt.drop_group(d.reason)] = groups.get(fmt.drop_group(d.reason), 0) + 1
     out = Listings(dropped=list(dropped), drop_groups=sorted(groups.items(), key=lambda kv: -kv[1]))
 
     tracked_ids = {x.tracked_listing_id for x in kept if x.tracked_listing_id}

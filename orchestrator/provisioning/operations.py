@@ -357,5 +357,22 @@ def _await_workers(recorder: Recorder, settings: Settings, provisioner: Provisio
     recorder.settle(
         "unconfirmed",
         error=f"{'No worker' if not seen else f'Only {seen} of {wanted} workers'} reported in within "
-              f"{waited} seconds of starting",
+              f"{waited} seconds of starting\n{_why_quiet(provisioner, node_id)}",
     )
+
+
+def _why_quiet(provisioner: Provisioner, node_id: str) -> str:
+    """What to tell the person about workers that started and were not heard from: whether
+    their containers are still up, in Docker's own words when they are not."""
+    left = "The containers were left in place. Their last lines are below."
+    try:
+        mine = [c for c in provisioner.containers() if c.node_id == node_id]
+    except ProvisioningError:
+        mine = []
+    down = [c for c in mine if c.state != "running"]
+    if down:
+        said = "; ".join(f"{c.name}: {c.since or c.state}" for c in down[:3])
+        return (f"{len(down)} of {len(mine)} {'is' if len(down) == 1 else 'are'} not staying up ({said}). "
+                f"The image may not be a worker image, or it stops as it starts. {left}")
+    return ("They are running. A worker reports in as soon as it reaches the queue, so this usually means "
+            f"it cannot: check the Redis address workers are given. {left}")

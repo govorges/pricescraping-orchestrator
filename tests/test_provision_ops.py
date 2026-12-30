@@ -116,6 +116,21 @@ def test_workers_that_never_report_in_leave_it_unconfirmed_with_their_logs(db_se
     assert states(op)["report"] == "warn"
     assert any("connected to redis" in line for line in op.log)
     assert len(server.containers[7]) == 1  # they are left running: they may only be slow
+    assert "They are running" in op.error and "check the Redis address" in op.error
+
+
+def test_workers_that_do_not_stay_up_are_named_with_what_docker_says(db_session, settings, server, monkeypatch):
+    real = PortainerProvider.containers
+
+    def keeps_restarting(self):
+        for c in server.containers[7].values():
+            c["State"] = "restarting"
+        return real(self)
+
+    monkeypatch.setattr(PortainerProvider, "containers", keeps_restarting)
+    op = run(db_session, settings, NodeSpec(image="w:1", replicas=1, name="rack", target="n1"))
+    assert op.status == "unconfirmed" and "1 of 1 is not staying up (pricescraping-worker-rack-0: Up 3 days)" in op.error
+    assert "may not be a worker image" in op.error and "They are running" not in op.error
 
 
 def test_a_failed_pull_fails_the_operation_and_leaves_nothing(db_session, settings, server):

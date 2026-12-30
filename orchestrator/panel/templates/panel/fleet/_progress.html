@@ -13,8 +13,9 @@
     <div class="lbl">{% if view.kind == 'add' %}{{ view.op.node_id }} is part of the fleet now.{% else %}{{ view.op.node_id }} runs the image as it is in the registry now.{% endif %}</div></div>
     <a class="btn pri" href="{{ url_for('fleet.index') }}#node-{{ view.op.node_id }}">See it in Fleet</a></div>
   {% elif view.status == 'unconfirmed' %}
-  <div class="notice"><i class="dot warn"></i><div class="body"><b>{{ view.op.error }}</b>
-    <div class="lbl">The containers were left running. A worker reports in as soon as it reaches the queue, so this usually means it cannot: check the Redis address workers are given. Their last lines are below.</div></div>
+  {% set said = (view.op.error or '').split('\n', 1) %}
+  <div class="notice"><i class="dot warn"></i><div class="body"><b>{{ said[0] }}</b>
+    <div class="lbl">{{ said[1] if said | length > 1 else 'The containers were left in place. Their last lines are below.' }}</div></div>
     <a class="btn" href="{{ url_for('fleet.index') }}#node-{{ view.op.node_id }}">See it in Fleet</a>
     {{ ui.post(url_for('fleet.remove', node_id=view.op.node_id), 'Remove these workers', 'btn danger', confirm='Remove ' ~ view.op.node_id ~ ' and stop its workers?', next=url_for('fleet.index')) }}</div>
   {% elif view.status in ('failed', 'interrupted') %}

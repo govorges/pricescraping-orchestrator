@@ -158,6 +158,24 @@ def drop_reason(reason: str | None) -> str:
     return r
 
 
+def drop_group(reason: str | None) -> str:
+    """A short label for why a listing was left out, so a run's drops can be summed up."""
+    r = reason or ""
+    if r.startswith("excluded_phrases_found"):
+        return "excluded phrase"
+    if r.startswith("phrases_not_found"):
+        return "search phrase missing"
+    if r.startswith("missing required field"):
+        return "missing details"
+    if r.startswith("condition_for_parts"):
+        return "sold for parts"
+    if "not greater than MinimumValue" in r:
+        return "below your minimum price"
+    if "MaximumValue" in r:
+        return "above your maximum price"
+    return r.split(":")[0][:40] or "other"
+
+
 FILTERS = {
     "money": money, "span": span, "ago": ago, "until": until, "duration": duration, "clock": clock,
     "change": change, "size": size, "spark": spark, "cron_words": cron_words, "cron_next": cron_next,
