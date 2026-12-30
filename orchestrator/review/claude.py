@@ -7,6 +7,7 @@ no tools and changes nothing; what happens to its answer is up to ``decisions.re
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from dataclasses import dataclass
@@ -76,9 +77,9 @@ def available(settings: Settings) -> tuple[bool, str]:
         return False, "Review by Claude is switched off (REVIEW_MODE=off)."
     if make_client is not None:
         return True, ""
-    try:
-        import anthropic  # noqa: F401
-    except ImportError:
+    # Looked for, not loaded: loading it takes seconds on a small machine, and this is asked
+    # by every page that shows the review bar. A pass loads it when it starts.
+    if importlib.util.find_spec("anthropic") is None:
         return False, "The anthropic package is not installed here."
     if any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
                                        "ANTHROPIC_FEDERATION_RULE_ID")):
