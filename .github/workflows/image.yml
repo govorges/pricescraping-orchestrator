@@ -1,0 +1,147 @@
+# Builds the orchestrator image for amd64 and arm64 and publishes it to
+# ghcr.io/<owner>/pricescraping-orchestrator:
+#
+#   pull request      build and test both, publish nothing
+#   push to main      :main, :latest and :sha-<commit>
+#   tag v1.2.3        :1.2.3 and :1.2   (a pre-release such as v1.2.3-rc.1 gets only its own tag)
+#
+# Each architecture is built on a runner of its own kind, and nothing is published unless the
+# migrations run and every section of the panel answers in both images.
+name: image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the code's version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' orchestrator/version.py)
+          base=${TAG#v}; base=${base%%-*}
+          [ "$base" = "$version" ] || { echo "::error::tag $TAG, but orchestrator/version.py says $version"; exit 1; }
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: orchestrator:test
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=max
+
+      - name: Run the migrations and ask for a page of each section
+        run: |
+          docker run -d --name orchestrator -p 8000:8000 -e DATABASE_URL=sqlite:////tmp/o.db orchestrator:test \
+            sh -c "alembic upgrade head && python -m orchestrator"
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors localhost:8000/healthz || { docker logs orchestrator; exit 1; }
+          # templates and static files are in the image
+          for path in / /prices /activity /fleet /fleet/storage /panel-static/panel.css; do
+            curl -fsS "localhost:8000$path" > /dev/null
+          done
+          docker rm -f orchestrator > /dev/null
+          docker image inspect orchestrator:test --format '{{.Architecture}}, {{.Size}} bytes' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: docker/login-action@v4
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Push, without a tag yet
+        if: github.event_name != 'pull_request'
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          provenance: false
+          cache-from: type=gha,scope=${{ matrix.arch }}
+
+      - name: Hand the digest to the publish job
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: mkdir digests && touch "digests/${DIGEST#sha256:}"
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/*
+          retention-days: 1
+
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - name: Tag both architectures as one image
+        working-directory: digests
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          args=(); for t in $TAGS; do args+=(-t "$t"); done
+          docker buildx imagetools create "${args[@]}" $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:$VERSION" | tee manifest.txt
+          for arch in amd64 arm64; do grep -q "linux/$arch" manifest.txt; done
+          { echo "Published:"; for t in $TAGS; do echo "- \`$t\`"; done; } >> "$GITHUB_STEP_SUMMARY"
