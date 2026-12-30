@@ -355,10 +355,31 @@ def index():
     )
 
 
+def _learn_unknown(facts: Live) -> None:
+    """Record workers the provider reports that this database has not heard of: started by
+    another orchestrator, or before this database existed. Without it they would run on the
+    machines and be missing from the list until the periodic check."""
+    if facts.error or not facts.containers:
+        return
+    db = get_db()
+    known = set(db.scalars(select(Node.id).where(Node.status != "gone")))
+    busy = {op.node_id for op in operations.active(db)}  # being added: recorded when that ends
+    if not set(facts.containers) - known - busy:
+        return
+    try:
+        with open_provisioner(settings()) as provisioner:
+            sync_nodes(db, provisioner.list_nodes(), provisioner.provider)
+        db.commit()
+    except ProvisioningError:
+        db.rollback()
+
+
 @bp.get("/fleet/live")
 def live():
     """The parts of the overview that need the provider's answer, for the page to swap in."""
-    return render_template("panel/fleet/_live.html", **_overview(live_facts(fresh="fresh" in request.args)))
+    facts = live_facts(fresh="fresh" in request.args)
+    _learn_unknown(facts)
+    return render_template("panel/fleet/_live.html", **_overview(facts))
 
 
 # ---- actions on workers -------------------------------------------------------------------

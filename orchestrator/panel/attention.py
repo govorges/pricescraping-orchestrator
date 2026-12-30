@@ -9,6 +9,7 @@ wherever it is seen and disappears everywhere at once.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -17,7 +18,15 @@ from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from orchestrator import anomalies, get_db, queue, runs
-from orchestrator.models import Anomaly, Job, Node, PriceObservation, QueryObject, Vendor
+from orchestrator.models import (
+    Anomaly,
+    DroppedListing,
+    Job,
+    Node,
+    PriceObservation,
+    QueryObject,
+    Vendor,
+)
 from orchestrator.panel import fmt
 from orchestrator.panel.runview import FINISHED
 from orchestrator.panel.shell import back, bp, product_name, vendor_name
@@ -186,17 +195,26 @@ def _empty_products(db: Session, skip_vendors: set[str]) -> list[Item]:
     for qid, obs in latest.items():
         if any(o.listings_kept for o in obs) or all(o.vendor_id in skip_vendors for o in obs):
             continue
-        if all(o.status == "error" for o in obs):
-            continue  # the runs failed outright; that is reported on the runs, not as a filter problem
-        found = obs[0].listings_found or 0
+        # a run that failed outright says nothing about the filters; that is reported on the run
+        fine = [o for o in obs if o.status != "error"]
+        if not fine:
+            continue
+        o = fine[0]
+        found = o.listings_found or 0
+        if found:
+            reasons = Counter(fmt.drop_group(r) for r in db.scalars(
+                select(DroppedListing.reason).where(DroppedListing.job_id == o.job_id)))
+            why = ", ".join(f"{n} {reason}" for reason, n in reasons.most_common(3))
+            detail = (f"Its run at {vendor_name(o.vendor_id)} found {fmt.count(found, 'listing')} and left every one out"
+                      + (f": {why}." if why else " by its price band or filters."))
+        else:
+            detail = "Nothing matching was found. The search phrase may need a look."
         items.append(Item(
             f"empty:{qid}", "empty", "warn",
-            f"{product_name(qid)} kept no listings in its last {fmt.count(len(obs), 'run')}",
-            (f"All {found} listings found were left out by its price band or filters."
-             if found else "Nothing matching was found. The search phrase may need a look."),
-            at=as_utc(obs[0].observed_at), product_id=qid, vendor_id=obs[0].vendor_id, job_id=obs[0].job_id,
+            f"{product_name(qid)} kept no listings in its last {'run' if len(fine) == 1 else f'{len(fine)} runs'}",
+            detail, at=as_utc(o.observed_at), product_id=qid, vendor_id=o.vendor_id, job_id=o.job_id,
             links=[Link("Its settings", url_for("prices.product_settings", qid=qid)),
-                   Link("The last run", url_for("activity.run", job_id=obs[0].job_id))],
+                   Link("That run", url_for("activity.run", job_id=o.job_id))],
         ))
     return items
 

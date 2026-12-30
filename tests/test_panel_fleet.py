@@ -243,3 +243,15 @@ def test_pruning_refuses_anything_recent(client, fake_redis):
     assert "whole days" in _post(client, "/fleet/storage/prune", {"older_than_days": "soon"})
     assert "Deleted 0 run records" in _post(client, "/fleet/storage/prune", {"older_than_days": "30"})
     assert "compacted" in _post(client, "/fleet/storage/tidy")
+
+
+def test_workers_already_on_a_machine_are_listed_without_asking(client, settings, server):
+    _add(settings, name="rack", replicas=2)
+    with session_scope() as db:  # as if this database had never heard of them
+        db.delete(db.get(Node, "rack"))
+    fleet.forget_live()
+    assert "rack" not in _html(client, "/fleet")
+    live = _html(client, "/fleet/live")
+    assert "rack" in live and live.count("Running, not reporting in") == 2
+    with session_scope() as db:
+        assert db.get(Node, "rack").replicas_desired == 2

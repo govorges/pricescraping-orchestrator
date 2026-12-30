@@ -6,9 +6,18 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from sqlalchemy import select
 
 from orchestrator.db import session_scope
-from orchestrator.models import Category, Job, PriceObservation, QueryObject, Schedule, Vendor
+from orchestrator.models import (
+    Category,
+    DroppedListing,
+    Job,
+    PriceObservation,
+    QueryObject,
+    Schedule,
+    Vendor,
+)
 from orchestrator.panel import fmt
 
 CONFIG = {"url": {"start": "https://v.test/?q="}, "selectors": {"listings": "li"}}
@@ -146,3 +155,20 @@ def test_money(value, text):
 ])
 def test_drop_reasons_in_words(raw, words):
     assert fmt.drop_reason(raw) == words
+
+
+def test_a_product_that_kept_nothing_says_which_run_and_why(shop):
+    with session_scope() as db:
+        _obs(db, "gpu-x", "a", 2, None, kept=0)                       # came back, kept nothing
+        _obs(db, "gpu-x", "b", 1, None, kept=0, error="ChallengePage")  # newer, and failed outright
+        db.flush()
+        fine = db.scalars(select(PriceObservation).where(PriceObservation.vendor_id == "a")).one()
+        fine.listings_found = 3
+        for reason in ("Price 7000.0 greater than MaximumValue 5000.0", "Price 7100.0 greater than MaximumValue 5000.0",
+                       "missing required field: price"):
+            db.add(DroppedListing(job_id=fine.job_id, title="x", reason=reason))
+        run = fine.job_id
+    page = _html(shop, "/activity/review")
+    assert "RTX 5080 kept no listings in its last run" in page
+    assert "Its run at Alpha found 3 listings and left every one out: 2 above your maximum price, 1 missing details." in page
+    assert f"/activity/runs/{run}" in page
