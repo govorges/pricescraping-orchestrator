@@ -13,13 +13,13 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from flask import Blueprint, flash, render_template, request, url_for
+from flask import Blueprint, flash, redirect, render_template, request, url_for
 from sqlalchemy import distinct, func, select
 
 from orchestrator import dbadmin, get_db
 from orchestrator.models import Job, ListingPricePoint, Node, ProvisionOp, Vendor
 from orchestrator.panel import fmt, workers
-from orchestrator.panel.shell import back, queue_stats, render, settings
+from orchestrator.panel.shell import asked_by_page, back, queue_stats, render, settings
 from orchestrator.provisioning import ProvisioningError, operations
 from orchestrator.provisioning.base import Machine, WorkerContainer
 from orchestrator.provisioning.sync import open_provisioner, save_node, sync_nodes
@@ -377,6 +377,8 @@ def _learn_unknown(facts: Live) -> None:
 @bp.get("/fleet/live")
 def live():
     """The parts of the overview that need the provider's answer, for the page to swap in."""
+    if not asked_by_page():
+        return redirect(url_for("fleet.index"))
     facts = live_facts(fresh="fresh" in request.args)
     _learn_unknown(facts)
     return render_template("panel/fleet/_live.html", **_overview(facts))

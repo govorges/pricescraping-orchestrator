@@ -14,7 +14,7 @@ from orchestrator import get_db
 from orchestrator.models import Node, ProvisionOp
 from orchestrator.panel import fmt
 from orchestrator.panel.fleet import PROVIDER_WORDS, bp, forget_live, live_facts
-from orchestrator.panel.shell import back, render, settings
+from orchestrator.panel.shell import asked_by_page, back, render, settings
 from orchestrator.provisioning import NodeSpec, ProvisioningError, operations
 from orchestrator.provisioning.sync import open_provisioner
 from orchestrator.settings import mask_url_password
@@ -275,6 +275,8 @@ def provision(op_id: str):
 @bp.get("/fleet/provision/<op_id>/progress")
 def provision_progress(op_id: str):
     """The moving part of the page; it asks for itself again while the work is under way."""
+    if not asked_by_page():
+        return redirect(url_for("fleet.provision", op_id=op_id))
     return render_template("panel/fleet/_progress.html", view=describe(_op_or_404(op_id)))
 
 

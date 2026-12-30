@@ -78,7 +78,7 @@ you deploy it, name a version, so that what runs only changes when you change it
 ```bash
 docker run -d -p 8000:8000 -v orchestrator-data:/data --env-file .env \
   -e DATABASE_URL=sqlite:////data/orchestrator.db \
-  ghcr.io/govorges/pricescraping-orchestrator:0.3.0 \
+  ghcr.io/govorges/pricescraping-orchestrator:0.3.1 \
   sh -c "alembic upgrade head && python -m orchestrator --scheduler"
 ```
 
