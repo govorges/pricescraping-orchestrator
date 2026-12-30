@@ -18,20 +18,7 @@ jobs:
       - run: ruff check .
       - run: pytest -q -n auto
 
-  docker:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker build -t pricescraping-orchestrator:ci .
-      # migrations run and the server answers inside the image
-      - run: |
-          docker run -d --name orchestrator -p 8000:8000 -e DATABASE_URL=sqlite:////tmp/o.db pricescraping-orchestrator:ci \
-            sh -c "alembic upgrade head && python -m orchestrator"
-          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
-          # a page of each section, and the stylesheet they share: templates and static files are in the image
-          for path in / /prices /activity /fleet /fleet/storage /panel-static/panel.css; do
-            curl -fsS "localhost:8000$path" > /dev/null
-          done
+  # The image itself is built and tried, on both architectures, in image.yml.
 
   postgres:
     runs-on: ubuntu-latest

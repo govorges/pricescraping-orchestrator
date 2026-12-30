@@ -68,6 +68,26 @@ seed + scheduler), and one `worker` built from `../pricescraping-worker`. The
 orchestrator can start/scale more workers itself via the mounted Docker socket
 (`PROVIDER=local`).
 
+### The published image
+
+Every release is published for amd64 and arm64 as
+`ghcr.io/govorges/pricescraping-orchestrator:<version>`, for example `:0.3.0` (and `:0.3`, which
+follows the newest `0.3.x`). `:main`, `:latest` and `:sha-<commit>` follow the main branch. Where
+you deploy it, name a version, so that what runs only changes when you change it.
+
+```bash
+docker run -d -p 8000:8000 -v orchestrator-data:/data --env-file .env \
+  -e DATABASE_URL=sqlite:////data/orchestrator.db \
+  ghcr.io/govorges/pricescraping-orchestrator:0.3.0 \
+  sh -c "alembic upgrade head && python -m orchestrator --scheduler"
+```
+
+To release: set the new version in `orchestrator/version.py`, merge that to `main`, then tag that
+commit `v<version>` (`git tag v0.3.0 && git push origin v0.3.0`, or "Draft a new release" on
+GitHub). `.github/workflows/image.yml` builds both architectures, runs the migrations and asks for
+a page of each section in each, and only then publishes. A tag that disagrees with `version.py`
+is refused.
+
 ### Tests & lint
 
 ```bash
