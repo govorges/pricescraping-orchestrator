@@ -2,9 +2,7 @@
 
 The ``Vendor`` / ``QueryObject`` rows are the panel-managed source of truth that
 the scheduler resolves into the *embedded snapshots* a worker job carries
-(see ``pricescraping-worker/config/job.example.json``). ``PriceObservation``
-mirrors the ``price_observation`` table proposed in the worker README so a
-production TimescaleDB can host it unchanged.
+(see ``pricescraping-worker/config/job.example.json``).
 """
 
 from __future__ import annotations
@@ -45,6 +43,14 @@ class Vendor(Base):
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
 
+    # Deleted by the ORM for the same reason as QueryObject.schedules
+    schedules: Mapped[list[Schedule]] = relationship(
+        back_populates="vendor", cascade="all, delete-orphan"
+    )
+    category_schedules: Mapped[list[CategorySchedule]] = relationship(
+        back_populates="vendor", cascade="all, delete-orphan"
+    )
+
     def snapshot(self) -> dict:
         """The ``vendor`` block for a job payload."""
         return {"identifier": self.identifier, **(self.config or {})}
@@ -72,6 +78,9 @@ class Category(Base):
     )
 
     queries: Mapped[list[QueryObject]] = relationship(back_populates="category")
+    schedules: Mapped[list[CategorySchedule]] = relationship(
+        back_populates="category", cascade="all, delete-orphan"
+    )
 
 
 class QueryObject(Base):
@@ -85,6 +94,11 @@ class QueryObject(Base):
     exclude_settings: Mapped[dict] = mapped_column(JSON, default=dict)
     minimum_value: Mapped[float] = mapped_column(Float, default=0.0)
     maximum_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # When on, each job's MinimumValue/MaximumValue follow that vendor's recent
+    # median price instead of the fixed values above -- see orchestrator.bands.
+    dynamic_band: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Raise an alert when a listing is newly at or below this price
+    target_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     category_id: Mapped[str | None] = mapped_column(
         ForeignKey("category.id", ondelete="SET NULL"), nullable=True, index=True
     )
@@ -94,6 +108,12 @@ class QueryObject(Base):
     )
 
     category: Mapped[Category | None] = relationship(back_populates="queries", lazy="joined")
+    # Deleted with the query object by the ORM rather than left to the FK's
+    # ON DELETE CASCADE, which SQLite ignores unless foreign keys are switched
+    # on -- a schedule for a missing query object can never run.
+    schedules: Mapped[list[Schedule]] = relationship(
+        back_populates="query_object", cascade="all, delete-orphan"
+    )
 
     def effective_exclude(self) -> list[str]:
         own = list(self.exclude or [])
@@ -114,10 +134,11 @@ class QueryObject(Base):
                     else self.category.maximum_value_ceiling
         return lo, hi
 
-    def snapshot(self) -> dict:
+    def snapshot(self, band: tuple[float, float | None] | None = None) -> dict:
         """The ``query_object`` block for a job payload — category exclude
-        phrases and price-band guard rails already merged in."""
-        lo, hi = self.effective_band()
+        phrases and price-band guard rails already merged in. ``band``
+        overrides the price band (a dynamic band worked out per vendor)."""
+        lo, hi = band if band is not None else self.effective_band()
         out: dict = {
             "id": self.id,
             "Content": self.content,
@@ -154,8 +175,8 @@ class Schedule(Base):
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
 
-    vendor: Mapped[Vendor] = relationship(lazy="joined")
-    query_object: Mapped[QueryObject] = relationship(lazy="joined")
+    vendor: Mapped[Vendor] = relationship(back_populates="schedules", lazy="joined")
+    query_object: Mapped[QueryObject] = relationship(back_populates="schedules", lazy="joined")
 
 
 class CategorySchedule(Base):
@@ -182,8 +203,8 @@ class CategorySchedule(Base):
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
 
-    category: Mapped[Category] = relationship(lazy="joined")
-    vendor: Mapped[Vendor | None] = relationship(lazy="joined")
+    category: Mapped[Category] = relationship(back_populates="schedules", lazy="joined")
+    vendor: Mapped[Vendor | None] = relationship(back_populates="category_schedules", lazy="joined")
 
 
 class Job(Base):
@@ -239,6 +260,10 @@ class PriceObservation(Base):
     price_median: Mapped[float | None] = mapped_column(Float, nullable=True)
     listings_found: Mapped[int] = mapped_column(Integer, default=0)
     listings_kept: Mapped[int] = mapped_column(Integer, default=0)
+    # Left out of price trends (product figures, charts, cost per frame) and of
+    # the "is this listing still for sale" check -- set when a run is judged
+    # untrustworthy, e.g. a scrape that kept far fewer listings than usual.
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
 
 class Listing(Base):
@@ -334,6 +359,58 @@ class ListingPricePoint(Base):
     tracked_listing: Mapped[TrackedListing] = relationship(back_populates="price_points")
 
 
+class Anomaly(Base):
+    """Something odd in a run worth a look: an outlier listing, a sudden or
+    sustained median move, a listing price cut, or a run whose data looks
+    broken. Raised by :mod:`orchestrator.anomalies` when a result is ingested;
+    ``dedupe_key`` keeps an ingest replay from raising the same one twice."""
+
+    __tablename__ = "anomaly"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    dedupe_key: Mapped[str] = mapped_column(String(256), unique=True)
+    kind: Mapped[str] = mapped_column(String(16), index=True)  # outlier | move | cut | health | target
+    severity: Mapped[str] = mapped_column(String(8), index=True)  # high | med | low
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)  # open | reviewed
+    resolution: Mapped[str] = mapped_column(String(128), default="")
+    vendor_id: Mapped[str] = mapped_column(String(128), index=True)
+    query_object_id: Mapped[str] = mapped_column(String(128), index=True)
+    job_id: Mapped[str] = mapped_column(String(64), index=True)
+    tracked_listing_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    title: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    detected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AnomalyRuleSet(Base):
+    """Stored overrides for the anomaly rules: ``scope`` is ``"default"`` (all
+    products) or a category id. Only the numbers someone changed are kept;
+    :func:`orchestrator.anomalies.rules_for` merges them over the code defaults."""
+
+    __tablename__ = "anomaly_rule_set"
+
+    scope: Mapped[str] = mapped_column(String(128), primary_key=True)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
+class BenchmarkSnapshot(Base):
+    """The last successful fetch of an external benchmark source (e.g. Tom's
+    Hardware's GPU hierarchy), cached whole so pages don't hit the source on
+    every request -- see :mod:`orchestrator.benchmarks`. One row per source."""
+
+    __tablename__ = "benchmark_snapshot"
+
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    url: Mapped[str] = mapped_column(Text, default="")
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
 class Node(Base):
     __tablename__ = "node"
 
@@ -346,3 +423,83 @@ class Node(Base):
     meta: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProvisionOp(Base):
+    """One piece of work on worker capacity that takes a while (adding workers, updating their
+    image), recorded as it goes so a page can follow it. Written by ``provisioning.operations``."""
+
+    __tablename__ = "provision_op"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))  # add | update
+    node_id: Mapped[str | None] = mapped_column(String(128), nullable=True)  # known once it exists
+    provider: Mapped[str] = mapped_column(String(32), default="")
+    # what was asked for (image, replicas, target, limits), enough to try it again
+    spec: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    # [{key, state, detail, started, ended}], in the order they happen
+    steps: Mapped[list] = mapped_column(JSON, default=list)
+    pull: Mapped[dict] = mapped_column(JSON, default=dict)  # layers and speed while pulling
+    log: Mapped[list] = mapped_column(JSON, default=list)
+    error: Mapped[str] = mapped_column(Text, default="")
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)  # also its heartbeat
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReviewRun(Base):
+    """One pass of Claude over what needs a look: how far it got and what it cost."""
+
+    __tablename__ = "review_run"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    trigger: Mapped[str] = mapped_column(String(16), default="panel")  # panel | schedule | cli
+    reviewer: Mapped[str] = mapped_column(String(64), default="")  # the model that did it
+    status: Mapped[str] = mapped_column(String(16), default="running")  # running | done | failed
+    items_total: Mapped[int] = mapped_column(Integer, default=0)
+    items_done: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)  # also its heartbeat
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReviewDecision(Base):
+    """What a reviewer (Claude) decided about one thing that needed a look, and what became
+    of the decision. The item itself is described at the time of the review, because most
+    items stop existing once they are settled."""
+
+    __tablename__ = "review_decision"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    item_key: Mapped[str] = mapped_column(String(192), index=True)
+    item_digest: Mapped[str] = mapped_column(String(40), default="")
+    item_kind: Mapped[str] = mapped_column(String(32), default="")
+    item_level: Mapped[str] = mapped_column(String(8), default="")
+    item_title: Mapped[str] = mapped_column(Text, default="")
+    item_detail: Mapped[str] = mapped_column(Text, default="")
+    product_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    vendor_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # one of the item's actions, or "leave" when it is for a person to settle
+    verdict: Mapped[str] = mapped_column(String(32))
+    action_label: Mapped[str] = mapped_column(String(128), default="")
+    phrase: Mapped[str] = mapped_column(String(128), default="")
+    confidence: Mapped[str] = mapped_column(String(8), default="")  # high | medium | low
+    finding: Mapped[str] = mapped_column(Text, default="")  # one line: what this is
+    reasoning: Mapped[str] = mapped_column(Text, default="")
+    next_step: Mapped[str] = mapped_column(Text, default="")  # what a person should do, if anything
+    reviewer: Mapped[str] = mapped_column(String(64), default="")  # model id, or what an outside reviewer calls itself
+    source: Mapped[str] = mapped_column(String(16), default="panel")  # panel | schedule | cli | api
+    # suggested: waiting for a person to agree · applied: carried out · left: for a person ·
+    # failed: carrying it out did not work · declined: a person said no · superseded: replaced
+    status: Mapped[str] = mapped_column(String(16), default="suggested", index=True)
+    outcome: Mapped[str] = mapped_column(Text, default="")
+    settled_by: Mapped[str] = mapped_column(String(16), default="")  # reviewer | person
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, index=True)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

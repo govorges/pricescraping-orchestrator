@@ -1,0 +1,137 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/prices/_prices.html" as px %}
+{% block title %}Prices{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='prices.css') }}">{% endblock %}
+{% block lead %}{{ px.n(n_products, 'product') }} in {{ px.n(categories | length, 'category', 'categories') }} · {{ px.n(counts.listings, 'listing') }} for sale at {{ px.n(n_vendors, 'vendor') }}{% endblock %}
+{% block actions %}<a class="btn pri" href="{{ url_for('prices.new_product', category=only if only and only != no_category else none) }}">Add a product</a>{% endblock %}
+{% block tabs %}{{ px.section_tabs('products', counts) }}{% endblock %}
+
+{% macro arrow(key) %}{% if sort == key %} <span aria-hidden="true">{{ '↓' if descending else '↑' }}</span>{% endif %}{% endmacro %}
+
+{% macro mover(r) %}
+<a class="line" href="{{ url_for('prices.product', qid=r.q.id) }}">
+  <b class="grow">{{ r.name }}</b>{{ ui.tag(r.price) }}
+  <span style="width:64px;text-align:right">{{ ui.delta(r.change_7d) }}</span>
+</a>
+{% endmacro %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    <section class="sec stack">
+      <div class="row">
+        <nav class="pills" aria-label="Categories">
+          <a class="pill" href="{{ link(category='') }}"{% if not only %} aria-current="true"{% endif %}>All <span>{{ n_products }}</span></a>
+          {% for c in categories %}
+          <a class="pill" href="{{ link(category=c.id) }}"{% if only == c.id %} aria-current="true"{% endif %}>{{ c.name or c.id }} <span>{{ per_category[c.id] }}</span></a>
+          {% endfor %}
+          {% if per_category[no_category] and categories %}
+          <a class="pill" href="{{ link(category=no_category) }}"{% if only == no_category %} aria-current="true"{% endif %}>No category <span>{{ per_category[no_category] }}</span></a>
+          {% endif %}
+        </nav>
+        <span class="grow"></span>
+        <label class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg>
+          <input type="search" data-filter="#products" placeholder="Filter by name" aria-label="Filter products by name"></label>
+      </div>
+      {% if n_products %}
+      <div class="row">
+        {% if n_priced and n_priced != n_in_category %}
+        <nav class="pills" aria-label="With or without a price">
+          <a class="pill" href="{{ link(show='' if show == 'priced' else 'priced') }}"{% if show == 'priced' %} aria-current="true"{% endif %}>With a price <span>{{ n_priced }}</span></a>
+          <a class="pill" href="{{ link(show='' if show == 'unpriced' else 'unpriced') }}"{% if show == 'unpriced' %} aria-current="true"{% endif %}>No price yet <span>{{ n_in_category - n_priced }}</span></a>
+        </nav>
+        {% endif %}
+        <span class="grow"></span>
+        <span class="lbl">Sorted by {{ sorted_by }}{% if sort != 'move' %} · <a href="{{ link(sort='', dir='') }}">biggest moves first</a>{% endif %}</span>
+      </div>
+      {% endif %}
+
+      {% if not n_products %}
+      {% call ui.empty('No products yet', 'Each product you add gets a row here with its current price, how it moved and when it last ran.') %}<a class="btn pri" href="{{ url_for('prices.new_product') }}">Add a product</a>{% endcall %}
+      {% elif not view and (show or only == no_category or not groups) %}
+      {% call ui.empty('No product matches', 'Nothing fits this choice of category and price.') %}<a class="btn" href="{{ url_for('prices.index') }}">Show every product</a>{% endcall %}
+      {% else %}
+      <div class="scroll">
+      <table class="t wide" id="products">
+        <thead><tr>
+          <th scope="col"><a href="{{ sort_links.name }}">Product{{ arrow('name') }}</a></th>
+          <th scope="col" class="hide-sm">Last 14 runs</th>
+          <th scope="col"><a href="{{ sort_links.price }}">Median{{ arrow('price') }}</a></th>
+          <th scope="col" class="r"><a href="{{ sort_links.change }}">7 days{{ arrow('change') }}</a></th>
+          <th scope="col" class="r hide-sm">30 days</th>
+          <th scope="col" class="r hide-sm">Lowest</th>
+          <th scope="col" class="hide-sm gap">Last run</th>
+          <th scope="col" class="hide-sm">Next run</th>
+        </tr></thead>
+        {% for g in groups if g.rows or not show %}
+        <tbody>
+          <tr class="grp"><th colspan="8" scope="colgroup"><div class="row">
+            <h2>{{ (g.category.name or g.category.id) if g.category else 'No category' }}</h2>
+            <span class="lbl">{{ px.n(g.rows | length, 'product') }}
+              {%- for s in g.schedules %} · {{ s.words }} at {{ s.where }}{% if s.at %}, next {{ s.at | until }}{% endif %}{% endfor %}</span>
+            <span class="grow"></span>
+            {% if g.category %}
+            {% for s in g.schedules %}{{ ui.post(s.run_url, 'Run the category' if g.schedules | length == 1 else 'Run at ' ~ s.where, 'btn sm', title='Start a run of every product in it now') }}{% endfor %}
+            {% if not g.schedules %}<a class="btn sm" href="{{ url_for('activity.schedules', category=g.category.id) }}">Schedule the category</a>{% endif %}
+            <a class="btn sm" href="{{ url_for('prices.category', cid=g.category.id) }}">Edit</a>
+            {% endif %}
+          </div></th></tr>
+          {% for r in g.rows %}
+          <tr data-text="{{ r.name }} {{ r.q.id }}">
+            <th scope="row"><a href="{{ url_for('prices.product', qid=r.q.id) }}">{{ r.name }}</a>
+              {%- if r.to_review or (r.price is not none and r.vendors) %}
+              <div class="lbl" style="font-weight:400">{% if r.price is not none and r.vendors %}{{ px.n(r.vendors, 'vendor') }}{% endif %}
+                {%- if r.to_review %}{% if r.price is not none and r.vendors %} · {% endif %}<a class="warn" href="{{ url_for('activity.review', product=r.q.id) }}">{{ r.to_review }} to review</a>{% endif %}</div>
+              {%- endif %}</th>
+            <td class="hide-sm">{{ ui.spark(r.spark, r.dir) }}</td>
+            <td>{{ ui.tag(r.price) }}</td>
+            <td class="r">{{ ui.delta(r.change_7d) }}</td>
+            <td class="r hide-sm">{{ ui.delta(r.change_30d) }}</td>
+            <td class="r hide-sm num">{{ r.low | money }}</td>
+            <td class="hide-sm gap">{% if r.last %}<a href="{{ url_for('activity.run', job_id=r.last.id) }}" style="text-decoration:none" title="{{ r.last.result }}">{{ ui.state(r.last.level, r.last.status) }} <span class="lbl">{{ r.last.at | ago }}</span></a>{% else %}<span class="lbl">Never ran</span>{% endif %}</td>
+            <td class="hide-sm">{% if r.next_at %}<span class="lbl">{{ r.next_at | until }}</span>{% elif r.scheduled %}<span class="lbl">On a schedule</span>{% else %}<a href="{{ url_for('activity.schedules', product=r.q.id) }}">Not scheduled</a>{% endif %}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="8" class="lbl">Nothing is in this category yet. <a href="{{ url_for('prices.new_product', category=g.category.id) }}">Add a product to it</a></td></tr>
+          {% endfor %}
+        </tbody>
+        {% endfor %}
+      </table>
+      </div>
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="rail">
+    {% if drops or rises %}
+    <section class="sec">
+      <div class="sec-head"><h2>Got cheaper</h2><span class="lbl">in 7 days</span></div>
+      {% for r in drops %}{{ mover(r) }}{% else %}<p class="lbl">Nothing here got cheaper.</p>{% endfor %}
+    </section>
+    <section class="sec">
+      <div class="sec-head"><h2>Got dearer</h2><span class="lbl">in 7 days</span></div>
+      {% for r in rises %}{{ mover(r) }}{% else %}<p class="lbl">Nothing here got dearer.</p>{% endfor %}
+    </section>
+    {% endif %}
+    {% if unpriced %}
+    <section class="sec">
+      <div class="sec-head"><h2>No price yet</h2>{% if show != 'unpriced' and unpriced | length > 6 %}<a class="more" href="{{ link(show='unpriced') }}">All {{ unpriced | length }}</a>{% endif %}</div>
+      {% for r in unpriced[:6] %}
+      <a class="line" href="{{ url_for('prices.product', qid=r.q.id) }}"><b class="grow">{{ r.name }}</b>
+        <span class="lbl">{{ 'never ran' if not r.last else ('waiting for a result' if r.last.open else r.last.status | lower ~ ' ' ~ (r.last.at | ago)) }}</span></a>
+      {% endfor %}
+    </section>
+    {% endif %}
+    {% set cid = only if only and only != no_category else none %}
+    {{ px.downloads('The prices of this category' if cid else 'Every product\'s price', url_for('prices.export_products', fmt='csv', category=cid), url_for('prices.export_products', fmt='json', category=cid)) }}
+    <section class="sec">
+      <div class="sec-head"><h2>Add</h2></div>
+      <div class="actions">
+        <a class="btn" href="{{ url_for('prices.new_product') }}">Add a product</a>
+        <a class="btn" href="{{ url_for('prices.new_category') }}">Add a category</a>
+      </div>
+    </section>
+  </aside>
+</div>
+{% endblock %}

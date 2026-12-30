@@ -1,0 +1,31 @@
+{% extends "panel/prices/_product.html" %}
+
+{% block body %}
+<section class="sec stack">
+  {{ px.listing_filters('prices.product_listings', {'qid': q.id}, args, states, vendors_used, names, default_sort='price_asc') }}
+  {{ px.listing_table(page, names, clear_url=url_for('prices.product_listings', qid=q.id, state='all') if args else '') }}
+</section>
+
+{% if left_out %}
+<section class="sec">
+  <details>
+    <summary>{{ px.n(n_left_out, 'listing') }} left out by the latest run{{ 's' if vendors_used | length > 1 }}, and why</summary>
+    <div class="scroll">
+    <table class="t">
+      <thead><tr><th scope="col">Title</th><th scope="col">Why it was left out</th><th scope="col">Run</th></tr></thead>
+      <tbody>
+      {% for d in left_out %}
+      <tr>
+        <td>{{ d.title or 'No title' }}</td>
+        <td title="{{ d.reason }}">{{ d.reason | drop_reason }}</td>
+        <td><a href="{{ url_for('activity.run', job_id=d.job_id) }}">{{ names.vendor.get(d.vendor_id, d.vendor_id) }}</a></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% if n_left_out > left_out | length %}<p class="lbl">The first {{ left_out | length }} of {{ n_left_out }}. Each run's page lists all of its own.</p>{% endif %}
+  </details>
+</section>
+{% endif %}
+{% endblock %}

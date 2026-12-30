@@ -7,11 +7,8 @@ Container groups live under an organization + project:
 
     POST   /organizations/{org}/projects/{project}/container-groups
     GET    /organizations/{org}/projects/{project}/container-groups
-    GET    /organizations/{org}/projects/{project}/container-groups/{name}
     PATCH  /organizations/{org}/projects/{project}/container-groups/{name}
     DELETE /organizations/{org}/projects/{project}/container-groups/{name}
-    POST   /organizations/{org}/projects/{project}/container-groups/{name}/start
-    POST   /organizations/{org}/projects/{project}/container-groups/{name}/stop
 
 The request/response mapping is deliberately isolated in :meth:`_spec_to_body`
 and :meth:`_to_nodeinfo` so a schema change is a one-spot fix.
@@ -26,6 +23,7 @@ import httpx
 
 from orchestrator.logging import get_logger
 from orchestrator.provisioning.base import NodeInfo, NodeSpec, Provisioner, ProvisioningError
+from orchestrator.provisioning.progress import Reporter
 from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.provisioning.salad")
@@ -40,6 +38,7 @@ def _slug(value: str) -> str:
 
 class SaladProvider(Provisioner):
     provider = "salad"
+    min_replicas = 0  # a container group exists independently of its replicas
 
     def __init__(self, settings: Settings | None = None, *, client: httpx.Client | None = None):
         self._settings = settings or get_settings()
@@ -124,20 +123,21 @@ class SaladProvider(Provisioner):
 
     # ---- Provisioner API ----
 
-    def create_node(self, spec: NodeSpec) -> NodeInfo:
+    def create_node(self, spec: NodeSpec, report: Reporter | None = None) -> NodeInfo:
+        report = report or Reporter()
         name = _slug(spec.name or f"{self._settings.salad_container_group_prefix}-{uuid.uuid4().hex[:8]}")
+        # SaladCloud pulls and starts on machines of its own choosing and does not say how far along it is
+        report.begin("create", "asking SaladCloud for a container group")
         body = self._request("POST", self._base, json=self._spec_to_body(name, spec))
         log.info("created SaladCloud container group %s", name)
+        report.finish("create", f"container group {name} accepted; SaladCloud now finds machines for it")
         return self._to_nodeinfo(body or {"name": name, "replicas": spec.replicas,
                                           "container": {"image": spec.image}})
 
     def list_nodes(self) -> list[NodeInfo]:
         body = self._request("GET", self._base)
-        items = body.get("items", body if isinstance(body, list) else [])
+        items = body if isinstance(body, list) else body.get("items", [])
         return [self._to_nodeinfo(x) for x in items]
-
-    def get_node(self, node_id: str) -> NodeInfo:
-        return self._to_nodeinfo(self._request("GET", f"{self._base}/{node_id}"))
 
     def scale(self, node_id: str, replicas: int) -> NodeInfo:
         body = self._request(
@@ -150,9 +150,3 @@ class SaladProvider(Provisioner):
 
     def delete_node(self, node_id: str) -> None:
         self._request("DELETE", f"{self._base}/{node_id}")
-
-    def start(self, node_id: str) -> None:
-        self._request("POST", f"{self._base}/{node_id}/start")
-
-    def stop(self, node_id: str) -> None:
-        self._request("POST", f"{self._base}/{node_id}/stop")

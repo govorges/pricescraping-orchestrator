@@ -1,0 +1,29 @@
+{% import "panel/_parts.html" as ui %}
+<section class="sec" id="check">
+  <div class="sec-head"><h2>Before it starts</h2></div>
+  {% if check is none or not check.image %}
+  <p class="lbl">Name an image to see whether the machine already has it.</p>
+  {% elif check.error %}
+  <div class="stack"><span class="state"><i class="dot crit"></i>Could not be checked</span><p class="lbl">{{ check.error }}</p></div>
+  {% else %}
+  <dl class="kv">
+    {% if check.machine %}
+    <dt>Machine</dt>
+    <dd>{% if check.machine.ok %}<span class="state"><i class="dot ok"></i>{{ check.machine.name }} answers</span>
+      <div class="lbl">{{ check.machine.cpus }} core{{ 's' if check.machine.cpus != 1 }}, {{ check.machine.memory_bytes | size }} memory in all{% if check.machine.arch %}, {{ check.machine.arch }}{% endif %} · {{ check.workers }} worker{{ 's' if check.workers != 1 }} on it now</div>
+      {% else %}<span class="state"><i class="dot crit"></i>{{ check.machine.name }} does not answer</span><div class="lbl">{{ check.machine.error }}</div>{% endif %}</dd>
+    {% endif %}
+    <dt>Image</dt>
+    <dd>{% if check.state is none %}<span class="lbl">This provider does not say whether it has the image.</span>
+      {% elif check.state.present %}<span class="state"><i class="dot ok"></i>Already on the machine</span>
+      <div class="lbl">{{ check.state.size_bytes | size }}{% if check.state.created %}, built {{ check.state.created | ago }}{% endif %}. Nothing needs pulling, so the workers start within seconds.</div>
+      {% else %}<span class="state"><i class="dot idle"></i>Not on the machine yet</span>
+      <div class="lbl">It will be pulled first. How long that takes depends on its size and the machine's connection; the next page shows it layer by layer.</div>{% endif %}</dd>
+    {% if check.state and check.state.registry_login is not none and not check.state.present %}
+    <dt>Registry</dt>
+    <dd>{% if check.state.registry_login %}<span class="state"><i class="dot ok"></i>A stored login covers this image</span>
+      {% else %}<span class="state"><i class="dot warn"></i>No stored login covers this image</span><div class="lbl">Fine if the image is public. A private one will be refused until a login for its registry is stored in Portainer.</div>{% endif %}</dd>
+    {% endif %}
+  </dl>
+  {% endif %}
+</section>

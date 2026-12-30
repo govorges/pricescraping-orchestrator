@@ -1,7 +1,7 @@
 """Introspection + maintenance for the panel's Database page.
 
 Row-count stats work against any dialect. Backup/vacuum are SQLite-specific
-(the dev/default store); against Postgres/TimescaleDB in production those are
+(the dev/default store); against PostgreSQL in production those are
 better handled by the managed database's own backup tooling, so the panel
 just says so instead of pretending to support it.
 """
@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from orchestrator.models import (
+    Anomaly,
     Category,
     CategorySchedule,
     DroppedListing,
@@ -30,7 +31,7 @@ from orchestrator.models import (
     TrackedListing,
     Vendor,
 )
-from orchestrator.settings import Settings
+from orchestrator.settings import Settings, mask_url_password
 
 # (label, model, "ephemeral" | "durable") — durable tables hold the persistent
 # per-listing price history and are never touched by the retention purge.
@@ -46,6 +47,7 @@ TABLES: list[tuple[str, type, str]] = [
     ("dropped_listing", DroppedListing, "ephemeral"),
     ("tracked_listing", TrackedListing, "durable"),
     ("listing_price_point", ListingPricePoint, "durable"),
+    ("anomaly", Anomaly, "durable"),
     ("node", Node, "config"),
 ]
 
@@ -70,7 +72,7 @@ def sqlite_path(settings: Settings) -> Path | None:
 def db_info(settings: Settings) -> dict:
     path = sqlite_path(settings)
     dialect = settings.database_url.split("://", 1)[0].split("+", 1)[0]
-    info = {"dialect": dialect, "url": settings.database_url, "path": str(path) if path else None,
+    info = {"dialect": dialect, "url": mask_url_password(settings.database_url), "path": str(path) if path else None,
             "size_bytes": None}
     if path and path.exists():
         info["size_bytes"] = path.stat().st_size
@@ -153,16 +155,17 @@ def vacuum(settings: Settings) -> None:
 
 
 def purge_old(db: Session, *, older_than_days: int) -> dict:
-    """Delete ``Job`` (cascades to its ``Listing`` rows) and ``PriceObservation``
+    """Delete ``Job`` rows, their listings, and ``PriceObservation``
     rows older than the cutoff. Never touches ``tracked_listing`` /
     ``listing_price_point`` — that's the durable per-listing price history."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=older_than_days)
-    jobs = db.scalars(select(Job).where(Job.created_at < cutoff)).all()
-    n_jobs = len(jobs)
-    for j in jobs:
-        db.delete(j)
-    n_obs = db.scalar(
-        select(func.count()).select_from(PriceObservation).where(PriceObservation.observed_at < cutoff)
-    ) or 0
-    db.execute(delete(PriceObservation).where(PriceObservation.observed_at < cutoff))
-    return {"jobs_deleted": n_jobs, "observations_deleted": n_obs}
+    old_jobs = select(Job.job_id).where(Job.created_at < cutoff).scalar_subquery()
+    for child in (Listing, DroppedListing):  # SQLite doesn't enforce ON DELETE CASCADE
+        db.execute(delete(child).where(child.job_id.in_(old_jobs)).execution_options(synchronize_session=False))
+    jobs = db.execute(delete(Job).where(Job.created_at < cutoff).execution_options(synchronize_session=False))
+    observations = db.execute(
+        delete(PriceObservation).where(PriceObservation.observed_at < cutoff)
+        .execution_options(synchronize_session=False)
+    )
+    db.expire_all()
+    return {"jobs_deleted": jobs.rowcount, "observations_deleted": observations.rowcount}

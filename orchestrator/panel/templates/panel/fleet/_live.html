@@ -1,0 +1,7 @@
+{% import "panel/fleet/_bits.html" as bits %}
+<div class="secs" id="fleet-live" hx-get="{{ url_for('fleet.live') }}" hx-swap="outerHTML"
+     hx-trigger="{{ 'load delay:50ms' if live is none else 'every 30s [!document.hidden && !document.querySelector(\'#fleet-live :focus\')]' }}">
+  {{ bits.machines(cards, live) }}
+  {{ bits.workers(cards, live, can_update) }}
+</div>
+{% if live is not none %}{{ bits.source(source, oob=True) }}{% endif %}

@@ -1,0 +1,104 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/prices/_prices.html" as px %}
+{% set title = t.title or t.canonical_url %}
+{% set product_name = names.product.get(t.query_object_id) %}
+{% set vendor_name = names.vendor.get(t.vendor_id, t.vendor_id) %}
+{% set back_to = url_for('prices.product_listings', qid=t.query_object_id) if q else url_for('prices.listings') %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='prices.css') }}">{% endblock %}
+{% block crumbs %}{{ ui.crumbs(
+  [('Prices', url_for('prices.index'))]
+  + ([(product_name, url_for('prices.product', qid=t.query_object_id)), ('Listings', back_to)] if q else [('Listings', back_to)])
+  + [(title | truncate(60), none)]) }}{% endblock %}
+
+{% block frame %}
+<div class="page-head">
+  <div>
+    <div class="title"><h1 class="long">{{ title }}</h1></div>
+    <div class="title" style="margin-top:10px">
+      {% if t.last_price is not none %}<span class="tag big">{{ t.last_price | money }}</span>{% endif %}
+      <p class="sub" style="margin:0">
+        {%- if t.hidden %}{{ ui.state('idle', 'Hidden by you') }}{% elif for_sale %}{{ ui.state('ok', 'For sale') }}{% else %}{{ ui.state('idle', 'Ended or sold') }}{% endif %}
+        · {{ 'Auction' if t.listing_type == 'auction' else ('Buy now' if t.listing_type == 'buy_now' else 'Kind not known') }}
+        at {% if t.vendor_id in names.vendor %}<a href="{{ url_for('fleet.vendor', identifier=t.vendor_id) }}">{{ vendor_name }}</a>{% else %}{{ vendor_name }}{% endif %}
+        {%- if q %} · counted for <a href="{{ url_for('prices.product', qid=q.id) }}">{{ product_name }}</a>{% endif %}
+        {%- if t.price_change_pct %} · {{ ui.delta(t.price_change_pct) }} since first seen{% endif %}</p>
+    </div>
+  </div>
+  <div class="actions">
+    {% if t.link %}<a class="btn pri" href="{{ t.link }}" target="_blank" rel="noopener noreferrer">Open at {{ vendor_name }} ↗</a>{% endif %}
+  </div>
+</div>
+
+<div class="cols">
+  <div class="main">
+    {% if items %}
+    <section class="sec">
+      <div class="sec-head"><h2>Needs a look</h2></div>
+      {{ ui.look(items, boxed=items | length == 1) }}
+    </section>
+    {% endif %}
+
+    <section class="sec">
+      <div class="sec-head"><h2>Price over time</h2><span class="lbl">each time a run saw it</span></div>
+      {% if history | length > 1 %}
+      {{ ui.chart(series, label='Price of this listing over time') }}
+      {% else %}
+      {{ ui.empty('Seen once so far', 'The line starts when a second run sees it.') }}
+      {% endif %}
+    </section>
+
+    <section class="sec">
+      <div class="sec-head"><h2>Runs it appeared in</h2><span class="lbl">newest first</span></div>
+      {% if history %}
+      <div class="scroll">
+      <table class="t">
+        <thead><tr><th scope="col">Seen</th><th scope="col" class="r">Price</th><th scope="col" class="r">Against the run before</th><th scope="col" class="gap">Run</th></tr></thead>
+        <tbody>
+        {% for h in history %}
+        <tr>
+          <td>{{ ui.when(h.at) }}{% if h.retitled %}<div class="lbl">Retitled “{{ h.retitled }}”</div>{% endif %}</td>
+          <td class="r num">{{ h.price | money }}</td>
+          <td class="r">{% if h.first %}<span class="lbl">first seen</span>{% elif h.pct %}{{ ui.delta(h.pct) }}{% else %}<span class="lbl">no change</span>{% endif %}</td>
+          <td class="gap">{% if h.job_id %}<a href="{{ url_for('activity.run', job_id=h.job_id) }}">See the run</a>{% else %}<span class="lbl">—</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% else %}
+      {{ ui.empty('No sightings stored', 'Each run that keeps this listing adds a row with the price it had.') }}
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>About it</h2></div>
+      <dl class="kv">
+        <dt>Product</dt><dd>{% if q %}<a href="{{ url_for('prices.product', qid=q.id) }}">{{ product_name }}</a>{% else %}A deleted product{% endif %}</dd>
+        <dt>Vendor</dt><dd>{% if t.vendor_id in names.vendor %}<a href="{{ url_for('fleet.vendor', identifier=t.vendor_id) }}">{{ vendor_name }}</a>{% else %}{{ vendor_name }}{% endif %}</dd>
+        <dt>First seen</dt><dd>{{ ui.when(t.first_seen_at) }}{% if t.first_price is not none %} at {{ t.first_price | money }}{% endif %}</dd>
+        <dt>Last seen</dt><dd>{{ ui.when(t.last_seen_at) }} <span class="lbl">({{ t.last_seen_at | ago }})</span></dd>
+        <dt>Times seen</dt><dd>{{ t.observations_count }}</dd>
+        <dt>Address</dt><dd class="mono">{{ t.canonical_url }}</dd>
+      </dl>
+    </section>
+    <section class="sec">
+      <div class="sec-head"><h2>{{ 'Hidden' if t.hidden else 'Wrong listing?' }}</h2></div>
+      {% if t.hidden %}
+      <p class="lbl" style="margin-bottom:10px">It is left out of lists and of every price. Showing it again counts it in the runs it was in.</p>
+      {% else %}
+      <p class="lbl" style="margin-bottom:10px">Hiding it leaves it out of lists and takes it out of the prices of the runs it was in. It can be shown again.</p>
+      {% endif %}
+      <div class="actions">
+        {% if t.hidden %}{{ ui.post(url_for('prices.listing_unhide', tracked_id=t.id), 'Show it again') }}
+        {% else %}{{ ui.post(url_for('prices.listing_hide', tracked_id=t.id), 'Hide the listing') }}{% endif %}
+        {{ ui.post(url_for('prices.listing_delete', tracked_id=t.id), 'Delete the listing', 'btn danger', next=back_to,
+                   confirm='Delete this listing and its price history? It is taken out of the runs it was in, and comes back as a new listing if a run finds it again.') }}
+      </div>
+    </section>
+  </aside>
+</div>
+{% endblock %}

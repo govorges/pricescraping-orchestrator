@@ -1,0 +1,16 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/prices/_prices.html" as px %}
+{% block title %}Add a category{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Prices', url_for('prices.index')), ('Add a category', none)]) }}{% endblock %}
+{% block lead %}A category groups products so they can share left-out phrases, price limits and one schedule.{% endblock %}
+
+{% block body %}
+<form class="form" method="post" action="{{ url_for('prices.new_category') }}">
+  {{ px.category_fields(v) }}
+  <div class="foot">
+    <button class="btn pri" type="submit">Add the category</button>
+    <a class="btn" href="{{ url_for('prices.index') }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

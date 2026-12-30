@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from orchestrator import get_db
+from orchestrator.api.schedules import _sync_scheduler
 from orchestrator.models import Category, QueryObject
 from orchestrator.schemas import QueryObject as QueryObjectSchema
 
@@ -20,6 +21,8 @@ _FIELDS = (
     "exclude_settings",
     "minimum_value",
     "maximum_value",
+    "dynamic_band",
+    "target_price",
 )
 
 
@@ -34,6 +37,8 @@ def query_dict(q: QueryObject) -> dict:
         "exclude_settings": q.exclude_settings,
         "minimum_value": q.minimum_value,
         "maximum_value": q.maximum_value,
+        "dynamic_band": bool(q.dynamic_band),
+        "target_price": q.target_price,
         "category_id": q.category_id,
         "effective_exclude": q.effective_exclude(),
         "effective_minimum_value": lo,
@@ -121,6 +126,7 @@ def delete_query(qid: str):
     q = db.get(QueryObject, qid)
     if q is None:
         return jsonify({"error": "not found"}), 404
-    db.delete(q)
+    db.delete(q)  # its schedules go with it (QueryObject.schedules cascade)
     db.commit()
+    _sync_scheduler()
     return "", 204

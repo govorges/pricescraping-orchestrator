@@ -6,14 +6,16 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Dependencies first: they change rarely and dominate build time.
+COPY pyproject.toml README.md ./
+RUN python -c "import tomllib; p=tomllib.load(open('pyproject.toml','rb'))['project']; print(*p['dependencies'], *p['optional-dependencies']['postgres'], sep='\n')" > /tmp/requirements.txt \
+    && pip install -r /tmp/requirements.txt && rm /tmp/requirements.txt
 
 COPY orchestrator/ ./orchestrator/
 COPY migrations/ ./migrations/
 COPY config/ ./config/
 COPY scripts/ ./scripts/
-COPY alembic.ini pyproject.toml ./
+COPY alembic.ini ./
 
 EXPOSE 8000
 

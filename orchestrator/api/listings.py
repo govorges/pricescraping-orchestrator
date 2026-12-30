@@ -6,7 +6,9 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import select
 
 from orchestrator import get_db
+from orchestrator.api._args import int_arg
 from orchestrator.models import Job, Listing
+from orchestrator.prices import recompute_jobs
 
 bp = Blueprint("listings", __name__, url_prefix="/api/v1")
 
@@ -47,7 +49,7 @@ def list_listings():
     elif show == "hidden":
         stmt = stmt.where(Listing.hidden)
     order = _SORTS.get(request.args.get("sort", "newest"), _SORTS["newest"])
-    limit = min(int(request.args.get("limit", 200)), 1000)
+    limit = int_arg("limit", 200, hi=1000)
     rows = db.execute(stmt.order_by(order).limit(limit)).all()
     return jsonify([listing_dict(listing, job) for listing, job in rows])
 
@@ -59,6 +61,7 @@ def hide_listing(listing_id: int):
     if listing is None:
         return jsonify({"error": "not found"}), 404
     listing.hidden = True
+    recompute_jobs(db, [listing.job_id])
     db.commit()
     return jsonify(listing_dict(listing))
 
@@ -70,6 +73,7 @@ def unhide_listing(listing_id: int):
     if listing is None:
         return jsonify({"error": "not found"}), 404
     listing.hidden = False
+    recompute_jobs(db, [listing.job_id])
     db.commit()
     return jsonify(listing_dict(listing))
 
@@ -80,6 +84,8 @@ def delete_listing(listing_id: int):
     listing = db.get(Listing, listing_id)
     if listing is None:
         return jsonify({"error": "not found"}), 404
+    job_id = listing.job_id
     db.delete(listing)
+    recompute_jobs(db, [job_id])
     db.commit()
     return "", 204

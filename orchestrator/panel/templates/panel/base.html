@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Today{% endblock %} · pricescraping</title>
+  <script>try{var t=localStorage.getItem("panel-theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+  <link rel="preload" href="{{ url_for('panel.static', filename='fonts/inter.woff2') }}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{ url_for('panel.static', filename='panel.css') }}">
+  <script src="{{ url_for('panel.static', filename='htmx.min.js') }}" defer></script>
+  <script src="{{ url_for('panel.static', filename='panel.js') }}" defer></script>
+  {% block head %}{% endblock %}
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="brand" href="{{ url_for('panel.today') }}">pricescraping</a>
+  <nav class="nav" aria-label="Sections">
+    {% for key, label, endpoint in sections %}
+    <a href="{{ url_for(endpoint) }}"{% if key == section %} aria-current="page"{% endif %}>{{ label }}
+      {%- if key == 'activity' and shell_status().attention %} <span class="ct" title="{{ shell_status().attention }} to review">{{ shell_status().attention }}</span>{% endif %}</a>
+    {% endfor %}
+  </nav>
+  <button type="button" class="jump" data-jump>
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg>
+    <span>Jump to a product, vendor or page</span><kbd>Ctrl K</kbd>
+  </button>
+  {% include "panel/_status.html" %}
+  <button type="button" class="icon-btn" data-theme-toggle aria-label="Switch between light and dark">
+    <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg>
+  </button>
+</header>
+<main class="page" id="main">
+  {% block crumbs %}{% endblock %}
+  {% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}
+  <div class="flashes" role="status">
+    {% for category, message in messages %}<div class="flash {{ category }}"><span>{{ message }}</span><button type="button" data-dismiss aria-label="Dismiss">×</button></div>{% endfor %}
+  </div>
+  {% endif %}{% endwith %}
+  {% block frame %}
+  <div class="page-head">
+    <div>
+      <div class="title"><h1>{% block heading %}{{ self.title() }}{% endblock %}</h1>{% block price %}{% endblock %}</div>
+      <p class="sub">{% block lead %}{% endblock %}</p>
+    </div>
+    <div class="actions">{% block actions %}{% endblock %}</div>
+  </div>
+  {% block tabs %}{% endblock %}
+  {% block body %}{% endblock %}
+  {% endblock %}
+</main>
+<dialog class="palette" id="palette" aria-label="Jump to" data-src="{{ url_for('panel.jump') }}">
+  <input type="text" placeholder="Product, vendor or page" aria-label="Search" autocomplete="off" spellcheck="false">
+  <ul role="listbox"></ul>
+</dialog>
+</body>
+</html>

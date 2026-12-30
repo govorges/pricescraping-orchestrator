@@ -1,0 +1,88 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}To review{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='activity.css') }}">{% endblock %}
+{% block lead %}{% set n = shell_status().attention %}{% if n %}{{ n }} thing{{ 's' if n != 1 }} need{{ 's' if n == 1 }} a look. Each is settled with its own buttons, here or wherever else it shows.{% else %}Nothing needs a look.{% endif %}{% endblock %}
+{% block actions %}<a class="btn" href="{{ url_for('activity.rules') }}">Detection rules</a>{% endblock %}
+{% block tabs %}{{ ui.tabs(activity_tabs('review'), 'Views of activity') }}{% endblock %}
+
+{% macro here_with(kind_=kind, product_=product, view_=view) -%}
+{{ url_for('activity.review', kind=kind_ or none, product=product_ or none, view='reviewed' if view_ == 'reviewed' else none) }}
+{%- endmacro %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    {% if view == 'open' %}{% include "panel/_review_bar.html" %}{% endif %}
+    <div class="row">
+      <div class="pills" aria-label="Open or reviewed">
+        <a class="pill{{ ' on' if view == 'open' }}" href="{{ here_with(kind if kind in ('outlier', 'move', 'cut', 'target', 'health') else '', product, 'open') }}"{% if view == 'open' %} aria-current="true"{% endif %}>Open</a>
+        <a class="pill{{ ' on' if view == 'reviewed' }}" href="{{ here_with(kind if kind in ('outlier', 'move', 'cut', 'target', 'health') else '', product, 'reviewed') }}"{% if view == 'reviewed' %} aria-current="true"{% endif %}>Reviewed</a>
+      </div>
+      {% if kind or product %}
+      <div class="pills" aria-label="Filters">
+        <span class="lbl">Only</span>
+        {% if kind %}<a class="pill on" href="{{ here_with('', product) }}" title="Show every kind">{{ kind_words(kind) }} <span aria-hidden="true">×</span><span class="sr">, remove this filter</span></a>{% endif %}
+        {% if product %}<a class="pill on" href="{{ here_with(kind, '') }}" title="Show every product">{{ pname(product) }} <span aria-hidden="true">×</span><span class="sr">, remove this filter</span></a>{% endif %}
+      </div>
+      {% endif %}
+      <a class="lbl narrow-only" href="#filters">Filter by kind or product</a>
+      {% if view == 'open' and inbox.dismissable %}
+      <form class="inline" method="post" action="{{ url_for('panel.act_view') }}" style="margin-left:auto">
+        {% for key in inbox.dismissable %}<input type="hidden" name="key" value="{{ key }}">{% endfor %}
+        <input type="hidden" name="action" value="dismiss"><input type="hidden" name="next" value="{{ here() }}">
+        {% set n = inbox.dismissable | length %}
+        <button class="btn sm" type="submit" data-confirm="Dismiss {{ 'this flag' if n == 1 else 'all ' ~ n ~ ' flags listed here' }}? Nothing is hidden or changed; {{ 'it moves' if n == 1 else 'they move' }} to Reviewed, where {{ 'it' if n == 1 else 'each' }} can be reopened.">Dismiss {{ 'the 1 flag' if n == 1 else 'all ' ~ n ~ ' flags' }} in view</button>
+      </form>
+      {% endif %}
+    </div>
+
+    {% if view == 'open' %}
+      {% for group in inbox.groups %}
+      <section class="sec" id="kind-{{ group.kind }}">
+        <div class="sec-head"><h2>{{ group.words }}</h2><span class="lbl">{{ group.items | length }}</span></div>
+        {{ ui.look(group.items) }}
+      </section>
+      {% else %}
+        {% if kind or product %}
+        {% call ui.empty('Nothing open matches', 'Nothing that needs a look fits these filters.') %}<a class="btn" href="{{ url_for('activity.review') }}">Show everything</a>{% endcall %}
+        {% else %}
+        {% call ui.empty('All clear', 'Flagged prices, failing vendors, workers that are down and runs the queue gave up on are listed here when they happen.') %}<a class="btn" href="{{ here_with('', '', 'reviewed') }}">See what was reviewed</a>{% endcall %}
+        {% endif %}
+      {% endfor %}
+      {% if inbox.total > inbox.shown %}<p class="lbl">Showing the first {{ inbox.shown }} of {{ inbox.total }}. The rest appear as these are settled.</p>{% endif %}
+    {% else %}
+      {% if items %}
+      <section class="sec">
+        <div class="sec-head"><h2>Reviewed</h2><span class="lbl">latest decision first{% if items | length >= 100 %} · the latest 100{% endif %}</span></div>
+        {{ ui.look(items) }}
+      </section>
+      {% else %}
+      {% call ui.empty('Nothing has been reviewed', 'Flags you dismiss, confirm or act on are kept here, where each can be reopened.' if not (kind or product) else 'No reviewed flag fits these filters.') %}<a class="btn" href="{{ here_with('', '', 'open') }}">See what is open</a>{% endcall %}
+      {% endif %}
+    {% endif %}
+  </div>
+
+  <aside class="rail" id="filters">
+    <section class="sec">
+      <div class="sec-head"><h2>By kind</h2></div>
+      {% set kinds = inbox.by_kind if view == 'open' else kinds %}
+      {% for k, words, n in kinds %}
+      <a class="line" href="{{ here_with(k, product) }}"{% if k == kind %} aria-current="true"{% endif %}><span class="grow">{% if k == kind %}<b>{{ words }}</b>{% else %}{{ words }}{% endif %}</span><span class="num">{{ n }}</span></a>
+      {% else %}
+      <p class="lbl">{{ 'Nothing is open.' if view == 'open' else 'Nothing has been reviewed.' }}</p>
+      {% endfor %}
+    </section>
+    {% if view == 'open' and inbox.by_product %}
+    <section class="sec">
+      <div class="sec-head"><h2>By product</h2></div>
+      {% for qid, n in inbox.by_product %}
+      <a class="line" href="{{ here_with(kind, qid) }}"{% if qid == product %} aria-current="true"{% endif %}><span class="grow">{% if qid == product %}<b>{{ pname(qid) }}</b>{% else %}{{ pname(qid) }}{% endif %}</span><span class="num">{{ n }}</span></a>
+      {% endfor %}
+      {% if inbox.more_products %}<p class="lbl" style="margin-top:10px">and {{ inbox.more_products }} more product{{ 's' if inbox.more_products != 1 }}</p>{% endif %}
+    </section>
+    {% endif %}
+    <p class="lbl">What gets flagged is set in the <a href="{{ url_for('activity.rules') }}">detection rules</a>.</p>
+  </aside>
+</div>
+{% endblock %}

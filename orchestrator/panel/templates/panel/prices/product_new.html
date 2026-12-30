@@ -1,0 +1,35 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/prices/_prices.html" as px %}
+{% block title %}Add a product{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Prices', url_for('prices.index')), ('Add a product', none)]) }}{% endblock %}
+{% block lead %}A product is a search: its name is looked for at each vendor, and the listings that pass its filters give it a price.{% endblock %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    <form class="form" method="post" action="{{ url_for('prices.new_product') }}">
+      {{ px.product_fields(v, categories) }}
+      <div class="foot">
+        <button class="btn pri" type="submit">Add the product</button>
+        <a class="btn" href="{{ url_for('prices.index') }}">Cancel</a>
+      </div>
+    </form>
+  </div>
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>What happens next</h2></div>
+      <p>You land on the product's page. From there, press Run now for a first price, and give it a schedule so the price keeps coming.</p>
+      <p class="lbl" style="margin-top:10px">A schedule on its category runs it too. <a href="{{ url_for('activity.schedules') }}">See the schedules</a></p>
+    </section>
+    <section class="sec">
+      <div class="sec-head"><h2>Categories</h2><a class="more" href="{{ url_for('prices.new_category') }}">Add a category</a></div>
+      {% for c in categories %}
+      <a class="line" href="{{ url_for('prices.category', cid=c.id) }}"><b class="grow">{{ c.name or c.id }}</b><span class="lbl">{{ px.n(c.queries | length, 'product') }}</span></a>
+      {% else %}
+      <p class="lbl">None yet. A category shares left-out phrases, price limits and a schedule between products.</p>
+      {% endfor %}
+    </section>
+  </aside>
+</div>
+{% endblock %}

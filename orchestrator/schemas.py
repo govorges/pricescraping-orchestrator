@@ -29,9 +29,16 @@ class SelectorDef(BaseModel):
     ignore_filter: bool = False
 
 
+class Pagination(BaseModel):
+    param: str = Field(min_length=1)
+    start: int = 1
+    step: int = Field(default=1, ge=1)
+
+
 class VendorUrl(BaseModel):
     start: str
     end: str = ""
+    pagination: Pagination | None = None
 
 
 class VendorConfig(BaseModel):
@@ -41,6 +48,7 @@ class VendorConfig(BaseModel):
     preload: str | None = None
     strip_phrases: list[str] = Field(default_factory=list)
     challenge_markers: list[str] = Field(default_factory=list)
+    no_results_markers: list[str] = Field(default_factory=list)
     selectors: dict[str, Any]
 
 
@@ -67,6 +75,7 @@ class ScrapeOptions(BaseModel):
     nav_timeout_ms: int | None = None
     request_delay_ms: int | None = None
     max_listings: int | None = None
+    max_pages: int | None = None
     challenge_retries: int | None = None
 
 
@@ -113,6 +122,7 @@ class ScrapeResultIn(BaseModel):
     job_id: str
     vendor_id: str
     query_object_id: str
+    attempt: int = 1
     observed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     observed_date: date = Field(default_factory=lambda: datetime.now(timezone.utc).date())
     status: Literal["ok", "partial", "error"] = "ok"

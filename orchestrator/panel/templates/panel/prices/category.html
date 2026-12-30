@@ -1,0 +1,62 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/prices/_prices.html" as px %}
+{% set name = c.name or c.id %}
+{% set n = products | length %}
+{% block title %}{{ name }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='prices.css') }}">{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Prices', url_for('prices.index')), (name, url_for('prices.index', category=c.id)), ('Category settings', none)]) }}{% endblock %}
+{% block heading %}{{ name }}{% endblock %}
+{% block lead %}A category of {{ px.n(n, 'product') }}. What is set here applies to every one of them.{% endblock %}
+{% block actions %}
+<a class="btn" href="{{ url_for('prices.index', category=c.id) }}">See its prices</a>
+<a class="btn pri" href="{{ url_for('prices.new_product', category=c.id) }}">Add a product to it</a>
+{% endblock %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    <form class="form" method="post" action="{{ url_for('prices.category_save', cid=c.id) }}">
+      <input type="hidden" name="next" value="{{ url_for('prices.category', cid=c.id) }}">
+      {{ px.category_fields(v, edit=True) }}
+      <div class="foot"><button class="btn pri" type="submit">Save changes</button></div>
+    </form>
+
+    <section class="sec">
+      <div class="sec-head"><h2>Its products</h2><span class="lbl">{{ n }}</span><a class="more" href="{{ url_for('prices.index', category=c.id) }}">With all their figures</a></div>
+      {% for q in products[:12] %}
+      {% set s = figures.get(q.id, {}) %}
+      <a class="line" href="{{ url_for('prices.product', qid=q.id) }}">
+        <b class="grow">{{ q.content or q.id }}</b>
+        {{ ui.tag(s.get('current')) }}
+        <span style="width:64px;text-align:right">{{ ui.delta(s.get('change_7d')) }}</span>
+      </a>
+      {% else %}
+      {% call ui.empty('Nothing is in this category yet', 'Add a product to it, or pick this category in an existing product\'s settings.') %}<a class="btn pri" href="{{ url_for('prices.new_product', category=c.id) }}">Add a product to it</a>{% endcall %}
+      {% endfor %}
+      {% if n > 12 %}<p class="lbl" style="margin-top:10px"><a href="{{ url_for('prices.index', category=c.id) }}">{{ n - 12 }} more in the price list</a></p>{% endif %}
+    </section>
+
+    <section class="sec card">
+      <h2>Listings already stored</h2>
+      <p>Leaving a phrase out only affects runs from now on. To also hide the stored listings of these {{ px.n(n, 'product') }} whose title contains a left-out phrase, apply the lists to them. Hidden listings stop counting towards prices and can be shown again one by one.</p>
+      <div class="actions">{{ ui.post(url_for('prices.category_apply_exclusions', cid=c.id), 'Apply the left-out phrases to stored listings',
+          confirm='Hide every stored listing in ' ~ name ~ ' whose title contains a left-out phrase? Nothing is deleted.') }}</div>
+    </section>
+
+    <section class="sec card">
+      <h2>Delete the category</h2>
+      <p>Its products are kept, in no category: they lose its left-out phrases and price limits.{% if next %} Its {{ px.n(next | length, 'schedule') }} {{ 'is' if next | length == 1 else 'are' }} deleted with it, so those products stop running unless they have a schedule of their own.{% endif %}</p>
+      <div class="actions">{{ ui.post(url_for('prices.category_delete', cid=c.id), 'Delete the category', 'btn danger', next=url_for('prices.index'),
+          confirm='Delete the category ' ~ name ~ (' and its ' ~ next | length ~ ' schedule' ~ ('s' if next | length != 1 else '') if next else '') ~ '? ' ~ ('Its ' ~ n ~ ' product' ~ ('s are' if n != 1 else ' is') ~ ' kept without a category.' if n else 'It has no products.')) }}</div>
+    </section>
+  </div>
+
+  <aside class="rail">
+    {{ px.runs_next(next, url_for('activity.schedules', category=c.id), 'Nothing runs the category as a whole. Its products run only on schedules of their own.') }}
+    {% call px.downloads('The current prices of its products', url_for('prices.export_products', fmt='csv', category=c.id), url_for('prices.export_products', fmt='json', category=c.id)) %}
+    <p style="margin-top:6px">Every run of its products as <a href="{{ url_for('prices.export_category', cid=c.id, fmt='csv') }}">CSV</a> or <a href="{{ url_for('prices.export_category', cid=c.id, fmt='json') }}">JSON</a></p>
+    {% endcall %}
+  </aside>
+</div>
+{% endblock %}

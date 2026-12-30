@@ -5,7 +5,7 @@
       "preload": "https://www.ebay.com",
       "strip_phrases": ["NEW LISTING", "Opens in a new window or tab"],
       "challenge_markers": ["Error Page | eBay", "Something went wrong on our end"],
-      "url": { "start": "https://www.ebay.com/sch/i.html?_fsrp=1&rt=nc&_from=R40&_nkw=", "end": "&_sacat=0" },
+      "url": { "start": "https://www.ebay.com/sch/i.html?_fsrp=1&rt=nc&_from=R40&_nkw=", "end": "&_sacat=0", "pagination": { "param": "_pgn" } },
       "selectors": {
         "listings": "ul.srp-results li.s-card",
         "title": { "css_selector": ".s-card__title .su-styled-text.primary", "type": "text", "required": true },
@@ -20,14 +20,14 @@
       "metadata": { "name": "Newegg US", "homepage": "https://www.newegg.com", "color": "#f79328" },
       "preload": null,
       "strip_phrases": [],
-      "url": { "start": "https://www.newegg.com/p/pl?d=", "end": "&Order=1" },
+      "url": { "start": "https://www.newegg.com/p/pl?d=", "end": "&Order=1", "pagination": { "param": "page" } },
       "selectors": {
-        "listings": "div.item-cell",
-        "title": { "css_selector": "a.item-title", "type": "text", "required": true },
-        "link": { "css_selector": "a.item-title", "type": "link", "required": true },
-        "image": { "css_selector": "a.item-img img", "type": "image" },
-        "price": { "css_selector": "li.price-current", "type": "price", "required": true },
-        "shipping": { "css_selector": "li.price-ship", "type": "misc_price" }
+        "listings": "div.goods-container",
+        "title": { "css_selector": "a.goods-title", "type": "text", "required": true },
+        "link": { "css_selector": "a.goods-title", "type": "link", "required": true },
+        "image": { "css_selector": "a.goods-img img", "type": "image" },
+        "price": { "css_selector": ".goods-price-current", "type": "price", "required": true },
+        "shipping": { "css_selector": ".goods-price-ship", "type": "misc_price" }
       }
     }
   },

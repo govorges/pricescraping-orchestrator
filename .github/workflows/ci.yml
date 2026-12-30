@@ -16,10 +16,52 @@ jobs:
           cache: pip
       - run: pip install -e ".[dev]"
       - run: ruff check .
-      - run: pytest -q
+      - run: pytest -q -n auto
 
   docker:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t pricescraping-orchestrator:ci .
+      # migrations run and the server answers inside the image
+      - run: |
+          docker run -d --name orchestrator -p 8000:8000 -e DATABASE_URL=sqlite:////tmp/o.db pricescraping-orchestrator:ci \
+            sh -c "alembic upgrade head && python -m orchestrator"
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
+          # a page of each section, and the stylesheet they share: templates and static files are in the image
+          for path in / /prices /activity /fleet /fleet/storage /panel-static/panel.css; do
+            curl -fsS "localhost:8000$path" > /dev/null
+          done
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:ci@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[postgres]"
+      - run: alembic upgrade head
+      - run: python scripts/seed_db.py config/seed.example.json
+      # a result for a run this database has never heard of, sent twice as a retry would
+      - run: |
+          python -m orchestrator &
+          for _ in 1 2; do
+            curl -fsS --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/api/v1/ingest/scrape-results \
+              -H "Authorization: Bearer dev-token" -H "Content-Type: application/json" \
+              -d @tests/fixtures/scrape_result.example.json
+          done
+          curl -fsS localhost:8000/api/v1/observations | python -c "import json,sys; assert len(json.load(sys.stdin)) == 1"
+          for path in / /prices /activity /fleet /fleet/storage; do
+            curl -fsS "localhost:8000$path" > /dev/null
+          done

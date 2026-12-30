@@ -1,0 +1,16 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/prices/_prices.html" as px %}
+{% block title %}Listings{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='prices.css') }}">{% endblock %}
+{% block heading %}Prices{% endblock %}
+{% block lead %}Every listing the runs have kept, across all products. A listing missing from its vendor's last two good runs counts as ended or sold.{% endblock %}
+{% block actions %}<a class="btn pri" href="{{ url_for('prices.new_product') }}">Add a product</a>{% endblock %}
+{% block tabs %}{{ px.section_tabs('listings', counts) }}{% endblock %}
+
+{% block body %}
+<section class="sec stack">
+  {{ px.listing_filters('prices.listings', {}, args, states, vendors_used, names, products=names.product) }}
+  {{ px.listing_table(page, names, show_product=True, clear_url=url_for('prices.listings', state='all') if args else '') }}
+</section>
+{% endblock %}

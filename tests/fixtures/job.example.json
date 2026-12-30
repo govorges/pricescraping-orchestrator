@@ -1,7 +1,7 @@
 {
   "job_id": "00000000-0000-0000-0000-000000000001",
   "created_at": "2026-08-30T12:00:00Z",
-  "scheduled_by": "geoauteli@gmail.com",
+  "scheduled_by": "panel:example",
   "attempt": 1,
   "vendor": {
     "identifier": "usa_ebay",
@@ -11,7 +11,8 @@
     "challenge_markers": ["Error Page | eBay", "Something went wrong on our end"],
     "url": {
       "start": "https://www.ebay.com/sch/i.html?_nkw=",
-      "end": ""
+      "end": "",
+      "pagination": { "param": "_pgn" }
     },
     "selectors": {
       "listings": "ul.srp-results li.s-card",
@@ -38,6 +39,7 @@
     "headless": true,
     "nav_timeout_ms": 30000,
     "request_delay_ms": 3000,
-    "max_listings": 120
+    "max_listings": 120,
+    "max_pages": 1
   }
 }
