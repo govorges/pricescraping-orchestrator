@@ -1,0 +1,143 @@
+{# Pieces of the Fleet overview that are drawn twice: at once from what the database and the
+   queue know, then again when the provider has answered (see fleet.live). #}
+{% import "panel/_parts.html" as ui %}
+
+{% macro bars(card) -%}
+{% set peak = card.peak or 1 %}
+<svg class="bars" viewBox="0 0 240 44" preserveAspectRatio="none" role="img"
+     aria-label="{{ card.runs }} run{{ 's' if card.runs != 1 }} in the last 24 hours, by hour">
+  {% for good, bad in card.bars %}
+  {% set gh = (good / peak * 40) | round(1) %}{% set bh = (bad / peak * 40) | round(1) %}
+  <g><title>{{ 23 - loop.index0 }} h ago: {{ good + bad }} run{{ 's' if good + bad != 1 }}{% if bad %}, {{ bad }} without prices{% endif %}</title>
+    <rect class="slot" x="{{ loop.index0 * 10 }}" y="0" width="8" height="44"/>
+    {% if good %}<rect class="good" x="{{ loop.index0 * 10 }}" y="{{ 44 - gh }}" width="8" height="{{ gh }}" rx="2"/>{% endif %}
+    {% if bad %}<rect class="bad" x="{{ loop.index0 * 10 }}" y="{{ 44 - gh - bh - (2 if good else 0) }}" width="8" height="{{ bh }}" rx="2"/>{% endif %}
+  </g>
+  {% endfor %}
+</svg>
+{%- endmacro %}
+
+{% macro machines(cards, live) -%}
+<section class="sec">
+  <div class="sec-head"><h2>Machines</h2>
+    {% if live is none %}<span class="lbl">asking each machine what it has…</span>
+    {% elif live.error %}<span class="lbl crit">could not be asked</span>{% endif %}
+    <div class="tools">{{ ui.post(url_for('fleet.refresh'), 'Check again', 'btn sm', title='Ask what is running right now') }}</div>
+  </div>
+  {% if live and live.error %}
+  <div class="notice"><i class="dot crit"></i><div class="body"><b>The machines could not be asked</b><div class="lbl">{{ live.error }}</div></div></div>
+  {% endif %}
+  <div class="two">
+    {% for card in cards %}
+    <div class="card" id="machine-{{ card.name or 'elsewhere' }}">
+      <div class="row"><i class="dot {{ card.level }}"></i><h3>{{ card.name or 'Started elsewhere' }}</h3>
+        <span class="lbl">{{ card.online }} worker{{ 's' if card.online != 1 }} online</span></div>
+      {% if not card.name %}
+      <p class="lbl">These report in to the queue but were not started from this panel, so it can show what they do but not change them.</p>
+      {% elif card.facts and not card.facts.ok %}
+      <p class="crit">Does not answer</p><p class="lbl">{{ card.facts.error }}</p>
+      {% elif card.facts %}
+      <dl class="kv">
+        <dt>Hardware</dt><dd>{{ card.facts.cpus }} core{{ 's' if card.facts.cpus != 1 }}{% if card.facts.arch %}, {{ card.facts.arch }}{% endif %}</dd>
+        <dt>Memory</dt><dd>{{ card.facts.memory_bytes | size }} in all</dd>
+        <dt>System</dt><dd>{{ card.facts.os or '—' }}</dd>
+        <dt>Docker</dt><dd>{{ card.facts.docker_version or '—' }}, {{ card.facts.containers_running }} container{{ 's' if card.facts.containers_running != 1 }} running</dd>
+        <dt>Last result</dt><dd>{{ card.last_result | ago }}</dd>
+      </dl>
+      {% else %}
+      <dl class="kv"><dt>Last result</dt><dd>{{ card.last_result | ago }}</dd></dl>
+      {% endif %}
+      <div>
+        {{ bars(card) }}
+        <div class="row lbl" style="justify-content:space-between"><span>24 h ago</span>
+          <span>{% if card.runs %}{{ card.runs }} run{{ 's' if card.runs != 1 }}{% set bad = card.bars | sum(attribute=1) %}{% if bad %}, {{ bad }} without prices{% endif %}{% else %}no runs{% endif %}</span><span>now</span></div>
+      </div>
+      {% if card.name %}
+      <div class="actions">
+        <a class="btn sm" href="{{ url_for('fleet.new_worker', target=card.name) }}">Add a worker here</a>
+      </div>
+      {% endif %}
+    </div>
+    {% else %}
+    {% call ui.empty('No workers yet', 'Nothing is reporting in to the queue, and nothing was started from here.') %}
+    <a class="btn pri" href="{{ url_for('fleet.new_worker') }}">Add a worker</a>{% endcall %}
+    {% endfor %}
+  </div>
+</section>
+{%- endmacro %}
+
+{% macro workers(cards, live, can_update) -%}
+{% set nodes = [] %}{% for card in cards %}{% for n in card.nodes %}{% set _ = nodes.append(n) %}{% endfor %}{% endfor %}
+{% if nodes %}
+<section class="sec">
+  <div class="sec-head"><h2>Workers</h2><span class="lbl">grouped the way they were added</span></div>
+  <div class="scroll">
+    <table class="t">
+      <thead><tr><th scope="col">Worker</th><th scope="col">State</th><th scope="col">Running for</th>
+        <th scope="col" class="r">CPU</th><th scope="col" class="r">Memory</th><th scope="col">Doing now</th></tr></thead>
+      {% for n in nodes %}
+      <tbody id="node-{{ n.id }}">
+        <tr class="grp">
+          <th scope="rowgroup" colspan="6">
+            <div class="row">
+              <i class="dot {{ n.level }}"></i><b>{{ n.id }}</b>
+              <span class="lbl">
+                {% if n.gone %}its containers are gone
+                {% elif n.row %}{{ n.online }} of {{ n.wanted }} online{% if n.machine %} · on {{ n.machine }}{% endif %}{% if n.row.image %} · {{ n.row.image }}{% endif %}
+                {% else %}{{ n.online }} online · not started from here{% endif %}
+                · <a href="{{ url_for('activity.timeline', node=n.id) }}">its runs</a>
+              </span>
+              <span class="grow"></span>
+              {% if n.op %}
+              <a class="btn sm" href="{{ url_for('fleet.provision', op_id=n.op.id) }}">Being worked on: follow</a>
+              {% elif n.gone %}
+              {{ ui.post(url_for('fleet.remove', node_id=n.id), 'Forget it', 'btn sm') }}
+              {% elif n.row %}
+              <form class="inline" method="post" action="{{ url_for('fleet.scale', node_id=n.id) }}">
+                <input type="hidden" name="next" value="{{ url_for('fleet.index') }}#node-{{ n.id }}">
+                <input class="in sm" type="number" name="replicas" min="0" max="50" value="{{ n.wanted }}" aria-label="Workers in {{ n.id }}">
+                <button class="btn sm" type="submit">Set workers</button>
+              </form>
+              {% if can_update %}{{ ui.post(url_for('fleet.update_worker', node_id=n.id), 'Update the image', 'btn sm', title='Pull the image again; replace the workers if it changed') }}{% endif %}
+              {% if can_update %}{{ ui.post(url_for('fleet.restart', node_id=n.id), 'Restart', 'btn sm', confirm='Restart the workers of ' ~ n.id ~ '? A run in progress is started over by another worker.') }}{% endif %}
+              {{ ui.post(url_for('fleet.remove', node_id=n.id), 'Remove', 'btn sm danger', confirm='Remove ' ~ n.id ~ ' and stop its workers?') }}
+              {% endif %}
+            </div>
+          </th>
+        </tr>
+        {% for w in n.workers %}
+        <tr>
+          <th scope="row">{{ w.name }}</th>
+          <td>{{ ui.state(w.level, w.state) }}</td>
+          <td>{{ w.since.removeprefix('Up ') or '—' }}</td>
+          <td class="r">{% if w.cpu is not none %}<span class="num">{{ '%.0f' % w.cpu }}%</span>{% else %}—{% endif %}</td>
+          <td class="r">{% if w.memory is not none %}{{ w.memory | size }}{% if w.memory_limit and w.memory_limit < 2 ** 50 %} of {{ w.memory_limit | size }}{% endif %}{% else %}—{% endif %}</td>
+          <td>{% if w.job %}<a href="{{ url_for('activity.run', job_id=w.job.job_id) }}">{{ pname(w.job.query_object_id) }} at {{ vname(w.job.vendor_id) }}</a>{% elif w.level == 'ok' %}Idle{% else %}—{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="lbl">{% if n.gone %}Nothing of it is left on the machine.{% elif live is none %}Asking the machine…{% else %}No worker of this group is running.{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+      {% endfor %}
+    </table>
+  </div>
+</section>
+{% endif %}
+{%- endmacro %}
+
+{% macro source(source, oob=False) -%}
+<section class="sec" id="fleet-source"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="sec-head"><h2>Where workers come from</h2></div>
+  <dl class="kv">
+    <dt>{{ source.name }}</dt>
+    <dd>{% if not source.asked %}<span class="lbl">Asking…</span>
+      {% elif source.error %}<span class="state"><i class="dot crit"></i>Does not answer</span><div class="lbl">{{ source.error }}</div>
+      {% else %}<span class="state"><i class="dot ok"></i>Answered in {{ '%.1f' % source.took_s }} s</span>{% endif %}</dd>
+    {% if source.asked and not source.error and source.machines %}
+    <dt>Machines</dt><dd>{{ source.machines }} it lets this panel use{% if source.unreachable %}; <span class="crit">{{ source.unreachable | join(', ') }} {{ 'does' if source.unreachable | length == 1 else 'do' }} not answer</span>{% endif %}</dd>
+    {% endif %}
+    <dt>Image</dt><dd class="mono">{{ source.image }}</dd>
+    <dt>Autoscaling</dt><dd>{% if source.autoscale %}On: {{ source.min }} to {{ source.max }} workers in a group, one for every {{ source.per }} waiting runs{% else %}Off, workers stay as set{% endif %}</dd>
+  </dl>
+</section>
+{%- endmacro %}

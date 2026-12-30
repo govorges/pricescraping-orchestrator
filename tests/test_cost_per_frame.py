@@ -10,6 +10,7 @@ from orchestrator.benchmarks import (
     normalize_gpu_name,
     parse_hierarchy,
 )
+from orchestrator.costperframe import cost_per_frame_rows
 from orchestrator.db import session_scope
 from orchestrator.models import (
     BenchmarkSnapshot,
@@ -20,7 +21,7 @@ from orchestrator.models import (
     TrackedListing,
     Vendor,
 )
-from orchestrator.ui.cost_per_frame import cost_per_frame_rows, recompute_observations
+from orchestrator.prices import recompute_observations
 
 # trimmed-down copy of the markup Tom's Hardware serves for the hierarchy tables
 HIERARCHY_HTML = """
@@ -180,54 +181,77 @@ def test_cost_per_frame_rows_uses_latest_price_and_sorts_cheapest_first(settings
     assert {r["query_id"]: r["price"] for r in low_rows}["gpu-rtx-5090"] == 2459.0
 
 
-def test_cost_per_frame_page_renders_and_exports(client, monkeypatch):
-    """The page renders a bar per priced GPU for the selected vendor without touching the network (fetch is stubbed), and the CSV export carries the same rows."""
-    _seed_prices()
-    # get_gpu_benchmarks binds fetch_hierarchy as a default at def time, so stub
-    # the fetch by wrapping the function where the view looks it up
+def _stub_benchmarks(monkeypatch, fetch):
+    """The page looks ``get_gpu_benchmarks`` up in its own module, and that function binds the real
+    fetch as a default, so the network is kept out by wrapping it there."""
     from orchestrator import benchmarks
-    from orchestrator.ui import cost_per_frame as view
+    from orchestrator.panel import prices as view
 
-    monkeypatch.setattr(
-        view, "get_gpu_benchmarks",
-        lambda db, **kw: benchmarks.get_gpu_benchmarks(db, fetch=lambda: parse_hierarchy(HIERARCHY_HTML), **kw),
-    )
+    monkeypatch.setattr(view, "get_gpu_benchmarks", lambda db, **kw: benchmarks.get_gpu_benchmarks(db, fetch=fetch, **kw))
 
-    resp = client.get(f"/cost-per-frame?vendor={VENDOR}&mode=raster&res=1440p")
+
+def test_cost_per_frame_page_renders_and_exports(client, monkeypatch):
+    """The page has a row per priced GPU for the chosen vendor without touching the network (fetch is stubbed), and the CSV export carries the same rows."""
+    _seed_prices()
+    _stub_benchmarks(monkeypatch, lambda: parse_hierarchy(HIERARCHY_HTML))
+
+    resp = client.get(f"/prices/cost-per-frame?vendor={VENDOR}&mode=raster&res=1440p")
     assert resp.status_code == 200
     html = resp.get_data(as_text=True)
-    assert html.count('class="cpf-row brand-amd"') == 1
-    assert html.count('class="cpf-row brand-nvidia"') == 1
-    assert html.count("cpf-bar--fps") == 2  # a framerate bar under every cost bar
-    assert "24.8 fps" in html and "167.3 fps" in html
-    assert "cpf-swatch brand-intel" not in html  # legend only lists brands on the chart
-    assert "Radeon RX 6600" in html and "GeForce RTX 5090" in html
-    assert "$7.50" in html  # 186 / 24.8
-    # the price each bar is calculated from sits under the GPU name
-    assert '<span class="cpf-price tnum">$186' in html and '<span class="cpf-price tnum">$2,509' in html
+    table = html[html.index("<tbody>"):html.index("</tbody>")]
+    assert table.count("<tr>") == 2  # the priced and benchmarked ones only
+    assert table.index("Radeon RX 6600") < table.index("GeForce RTX 5090")  # best value first
+    assert "24.8" in table and "167.3" in table  # the frame rate beside every cost
+    assert "AMD" in table and "Nvidia" in table and "Intel" not in table
+    assert "$7.50" in table  # 186 / 24.8
+    # the price each cost is worked out from, linked to its product
+    assert "$186" in table and "$2,509" in table
+    assert 'href="/prices/p/gpu-rx-6600"' in table
+    # what is left out is named, not silently dropped
+    assert "RTX 4060 Ti" in html and "GTX 1080" in html and "2 products not compared" in html
 
-    rt = client.get(f"/cost-per-frame?vendor={VENDOR}&mode=rt&res=4k").get_data(as_text=True)
+    rt = client.get(f"/prices/cost-per-frame?vendor={VENDOR}&mode=rt&res=4k").get_data(as_text=True)
     assert "$60.00" in rt  # 186 / 3.1
 
-    csv = client.get(f"/cost-per-frame/export.csv?vendor={VENDOR}&mode=raster&res=1440p").get_data(as_text=True)
-    assert csv.splitlines()[0].startswith("gpu,brand,query_id,query,price")
-    assert len(csv.strip().splitlines()) == 3
+    low = client.get(f"/prices/cost-per-frame?vendor={VENDOR}&price=low").get_data(as_text=True)
+    assert "$136" in low  # the lowest listing instead of the median
+
+    csv = client.get(f"/prices/cost-per-frame/export.csv?vendor={VENDOR}&mode=raster&res=1440p")
+    assert f"cost-per-frame-{VENDOR}-raster-1440p-median.csv" in csv.headers["Content-Disposition"]
+    lines = csv.get_data(as_text=True).strip().splitlines()
+    assert lines[0].startswith("gpu,brand,query_id,query,price")
+    assert len(lines) == 3
+    rows = client.get(f"/prices/cost-per-frame/export.json?vendor={VENDOR}").get_json()
+    assert [r["query_id"] for r in rows] == ["gpu-rx-6600", "gpu-rtx-5090"]
+    assert client.get(f"/prices/cost-per-frame/export.xml?vendor={VENDOR}").status_code == 404
 
 
 def test_cost_per_frame_page_survives_fetch_failure(client, monkeypatch):
-    """With no cached data and an unreachable source, the page still renders with an error notice instead of a 500."""
-    from orchestrator import benchmarks
-    from orchestrator.ui import cost_per_frame as view
-
+    """With no cached data and an unreachable source, the page still renders with a notice instead of a 500."""
     def broken():
         raise RuntimeError("connection refused")
 
-    monkeypatch.setattr(
-        view, "get_gpu_benchmarks", lambda db, **kw: benchmarks.get_gpu_benchmarks(db, fetch=broken, **kw)
-    )
-    resp = client.get("/cost-per-frame")
+    _stub_benchmarks(monkeypatch, broken)
+    resp = client.get("/prices/cost-per-frame")
     assert resp.status_code == 200
-    assert "Couldn't fetch benchmark data" in resp.get_data(as_text=True)
+    html = resp.get_data(as_text=True)
+    assert "The benchmarks could not be fetched" in html and "connection refused" in html
+
+
+def test_fetching_the_benchmarks_again_says_how_it_went(client, monkeypatch):
+    """The refresh button forces a fetch and reports the outcome on the page it came from."""
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return parse_hierarchy(HIERARCHY_HTML)
+
+    _stub_benchmarks(monkeypatch, fetch)
+    r = client.post("/prices/cost-per-frame/refresh", data={"next": "/prices/cost-per-frame?res=4k"})
+    assert r.status_code == 303 and r.headers["Location"].endswith("/prices/cost-per-frame?res=4k")
+    r = client.post("/prices/cost-per-frame/refresh")  # fresh snapshot, fetched again all the same
+    assert len(calls) == 2
+    assert "Benchmarks fetched again" in client.get(r.headers["Location"]).get_data(as_text=True)
 
 
 def test_refresh_prices_recomputes_from_remaining_listings(client):
@@ -251,8 +275,8 @@ def test_refresh_prices_recomputes_from_remaining_listings(client):
             db.add(Listing(job_id=obs.job_id, price=price, listing_type=listing_type,
                            hidden=hidden, tracked_listing_id=tracked_id))
 
-    resp = client.post("/cost-per-frame/recompute", data={"vendor": VENDOR, "next": "/cost-per-frame"})
-    assert resp.status_code == 302
+    resp = client.post("/prices/cost-per-frame/recompute", data={"vendor": VENDOR, "next": "/prices/cost-per-frame"})
+    assert resp.status_code == 303
 
     with session_scope() as db:
         rx = db.query(PriceObservation).filter_by(query_object_id="gpu-rx-6600").one()

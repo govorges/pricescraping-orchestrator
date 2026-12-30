@@ -1,0 +1,56 @@
+{% extends "panel/prices/_product.html" %}
+
+{% block body %}
+{% set lo, hi = band %}
+<div class="cols">
+  <div class="main">
+    <form class="form" method="post" action="{{ url_for('prices.product_save', qid=q.id) }}">
+      <input type="hidden" name="next" value="{{ url_for('prices.product_settings', qid=q.id) }}">
+      {{ px.product_fields(v, categories, edit=True) }}
+      <div class="foot"><button class="btn pri" type="submit">Save changes</button></div>
+    </form>
+
+    <section class="sec card">
+      <h2>Listings already stored</h2>
+      <p>Leaving a phrase out only affects runs from now on. To also hide the stored listings whose title contains a phrase this product leaves out, apply the list to them. Hidden listings stop counting towards prices and can be shown again one by one.</p>
+      <div class="actions">{{ ui.post(url_for('prices.product_apply_exclusions', qid=q.id), 'Apply the left-out phrases to stored listings',
+          confirm='Hide every stored listing of ' ~ name ~ ' whose title contains a left-out phrase? Nothing is deleted.') }}</div>
+    </section>
+
+    <section class="sec card">
+      <h2>Delete the product</h2>
+      <p>{% if n_schedules %}Its own {{ px.n(n_schedules, 'schedule') }} {{ 'goes' if n_schedules == 1 else 'go' }} with it. {% endif %}Its past runs, listings and price history stay stored, but no page shows them together any more.</p>
+      <div class="actions">{{ ui.post(url_for('prices.product_delete', qid=q.id), 'Delete the product', 'btn danger', next=url_for('prices.index'),
+          confirm='Delete ' ~ name ~ (' and its ' ~ n_schedules ~ ' schedule' ~ ('s' if n_schedules != 1 else '') if n_schedules else '') ~ '? This can\'t be undone.') }}</div>
+    </section>
+  </div>
+
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>Band in use</h2><span class="lbl">{{ 'follows each vendor' if q.dynamic_band else 'fixed' }}</span></div>
+      {% for b in bands %}
+      <div class="line">
+        <div class="grow"><b>{{ vendor_names.get(b.vendor_id, b.vendor_id) }}</b>
+          <div class="lbl">{% if b.dynamic %}from its median of {{ b.reference | money }} over the last {{ dynamic_band_rule.runs }} runs
+            {%- elif q.dynamic_band %}the fixed band, until it has {{ dynamic_band_rule.min_runs }} runs{% else %}the fixed band{% endif %}</div></div>
+        <span class="num">{{ b.lo | money }} to {{ b.hi | money if b.hi is not none else 'any' }}</span>
+      </div>
+      {% else %}
+      <p>{{ lo | money }} to {{ hi | money if hi is not none else 'any price' }}</p>
+      <p class="lbl">No vendor has run it yet.</p>
+      {% endfor %}
+      {% if q.category and (lo != (q.minimum_value or 0) or hi != q.maximum_value) %}
+      <p class="lbl" style="margin-top:10px">Narrowed by the limits of <a href="{{ url_for('prices.category', cid=q.category_id) }}">{{ q.category.name or q.category.id }}</a>.</p>
+      {% endif %}
+    </section>
+    {% if inherited %}
+    <section class="sec">
+      <div class="sec-head"><h2>Also left out</h2><a class="more" href="{{ url_for('prices.category', cid=q.category_id) }}">Change</a></div>
+      <p>{{ inherited | join(', ') }}</p>
+      <p class="lbl" style="margin-top:6px">Added by its category, {{ q.category.name or q.category.id }}.</p>
+    </section>
+    {% endif %}
+    {{ px.runs_next(next, url_for('activity.schedules', product=q.id), 'Nothing runs it on a schedule. Until something does, it is only scraped when you press Run now.') }}
+  </aside>
+</div>
+{% endblock %}

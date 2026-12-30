@@ -23,6 +23,7 @@ import httpx
 
 from orchestrator.logging import get_logger
 from orchestrator.provisioning.base import NodeInfo, NodeSpec, Provisioner, ProvisioningError
+from orchestrator.provisioning.progress import Reporter
 from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.provisioning.salad")
@@ -122,10 +123,14 @@ class SaladProvider(Provisioner):
 
     # ---- Provisioner API ----
 
-    def create_node(self, spec: NodeSpec) -> NodeInfo:
+    def create_node(self, spec: NodeSpec, report: Reporter | None = None) -> NodeInfo:
+        report = report or Reporter()
         name = _slug(spec.name or f"{self._settings.salad_container_group_prefix}-{uuid.uuid4().hex[:8]}")
+        # SaladCloud pulls and starts on machines of its own choosing and does not say how far along it is
+        report.begin("create", "asking SaladCloud for a container group")
         body = self._request("POST", self._base, json=self._spec_to_body(name, spec))
         log.info("created SaladCloud container group %s", name)
+        report.finish("create", f"container group {name} accepted; SaladCloud now finds machines for it")
         return self._to_nodeinfo(body or {"name": name, "replicas": spec.replicas,
                                           "container": {"image": spec.image}})
 

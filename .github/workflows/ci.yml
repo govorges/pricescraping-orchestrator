@@ -28,7 +28,10 @@ jobs:
           docker run -d --name orchestrator -p 8000:8000 -e DATABASE_URL=sqlite:////tmp/o.db pricescraping-orchestrator:ci \
             sh -c "alembic upgrade head && python -m orchestrator"
           curl -fsS --retry 20 --retry-delay 1 --retry-all-errors localhost:8000/healthz
-          curl -fsS localhost:8000/products > /dev/null
+          # a page of each section, and the stylesheet they share: templates and static files are in the image
+          for path in / /prices /activity /fleet /fleet/storage /panel-static/panel.css; do
+            curl -fsS "localhost:8000$path" > /dev/null
+          done
 
   postgres:
     runs-on: ubuntu-latest
@@ -59,5 +62,6 @@ jobs:
               -d @tests/fixtures/scrape_result.example.json
           done
           curl -fsS localhost:8000/api/v1/observations | python -c "import json,sys; assert len(json.load(sys.stdin)) == 1"
-          curl -fsS localhost:8000/products > /dev/null
-          curl -fsS localhost:8000/database > /dev/null
+          for path in / /prices /activity /fleet /fleet/storage; do
+            curl -fsS "localhost:8000$path" > /dev/null
+          done

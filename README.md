@@ -179,6 +179,43 @@ Set `ALERT_WEBHOOK_URL` to a Slack, Discord or Mattermost webhook, or your own e
 * any other new anomaly of at least `ALERT_MIN_SEVERITY` that is waiting for review;
 * runs that failed for good.
 
+## Review by Claude  ([`orchestrator/review/`](orchestrator/review/))
+
+Everything the panel lists under "Needs a look" (anomalies, a vendor that keeps failing, runs
+that failed for good, products that keep no listings, workers that are down) can be gone
+through by Claude, which records a decision for each item: one of the item's own actions, or
+"leave it for a person" with what that person should do. Each decision is shown under its item
+and in the log at `/review`.
+
+Claude is shown the facts behind an item (earlier runs, the run's listings, the errors) and can
+only answer with one of that item's actions. It has no tools. What happens to its answer is
+decided by the settings:
+
+| `REVIEW_MODE` | What happens |
+|---|---|
+| `suggest` (default) | Every decision waits under its item for your "Do it" or "No". Nothing changes on its own. |
+| `apply` | Decisions Claude marks as high confidence are carried out, for the actions in `REVIEW_APPLY_ACTIONS`. The rest wait for you. `discard` (deleting a failed run) is never carried out on its own. |
+| `off` | Nothing is reviewed. |
+
+There are two ways in, and both follow those rules:
+
+1. **Built in.** Set `ANTHROPIC_API_KEY`. Claude then reviews every `REVIEW_INTERVAL_MIN`
+   minutes when something new is open, when you press "Review them now", and from
+   `python -m orchestrator --review`. One request per item, to `REVIEW_MODEL` (default
+   `claude-opus-5-6`, which needs 30-day data retention on the API account). A request the
+   model declines is retried on its stand-in model by the API (`fallbacks: "default"`).
+2. **From outside.** A Claude that runs somewhere else, such as Claude Code, reads
+   `GET /api/v1/review`, opens each item's `url` for the facts and choices, and posts
+   `{decision, confidence, finding, reasoning, next_step, phrase}` to its `decide` url. No API
+   key is needed here for this. Set `REVIEW_TOKEN` and send it as
+   `Authorization: Bearer ...`; the token opens the review API and nothing else. The reply to
+   `GET /api/v1/review` carries the instructions, so "review what needs a look at
+   http://<panel>/api/v1/review" is enough of a prompt.
+
+Listing titles and error text reach Claude as they were scraped. It is told they are evidence,
+and the worst a misleading title can do is steer it to one of the item's own actions, which is
+why the default mode waits for a person.
+
 ## Access  ([`orchestrator/security.py`](orchestrator/security.py))
 
 The panel can start containers and delete data, so set `PANEL_PASSWORD` unless the port is only
@@ -299,6 +336,10 @@ See [`.env.example`](.env.example). Key ones:
 | `PROVIDER` | `local` | `local` \| `portainer` \| `salad` |
 | `PORTAINER_URL` / `PORTAINER_API_KEY` / `PORTAINER_ENVIRONMENTS` / `PORTAINER_VERIFY_TLS` | — / — / all / `true` | Portainer provider |
 | `ALERT_WEBHOOK_URL` / `ALERT_MIN_SEVERITY` / `PUBLIC_URL` | — / `high` / — | see Alerts |
+| `REVIEW_MODE` / `REVIEW_MODEL` / `REVIEW_EFFORT` | `suggest` / `claude-opus-5-6` / `medium` | see Review by Claude |
+| `REVIEW_APPLY_ACTIONS` | `dismiss,confirm,hide_listing,exclude_run,include_run,rerun,retry` | what Claude may carry out itself in `apply` mode |
+| `REVIEW_INTERVAL_MIN` / `REVIEW_MAX_ITEMS` / `REVIEW_RECHECK_HOURS` | `30` / `25` / `24` | how often, how many per pass, and when an item left for a person is looked at again |
+| `REVIEW_TOKEN` / `ANTHROPIC_API_KEY` | — / — | bearer token for the review API / key for the built-in reviewer |
 | `PANEL_USERNAME` / `PANEL_PASSWORD` | `admin` / — | see Access |
 | `WORKER_IMAGE` / `WORKER_NETWORK` | `pricescraping-worker:latest` / `pricescraping_default` | local provider |
 | `WORKER_ENV_REDIS_URL` / `WORKER_ENV_ORCHESTRATOR_BASE_URL` | — | base env handed to every worker node |

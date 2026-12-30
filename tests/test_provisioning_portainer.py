@@ -22,6 +22,9 @@ class FakePortainer:
         self.private = {"ghcr.io/me/w:1": 4}  # image -> id of the registry login it needs
         self.offline: set[int] = set()
         self.fail_start = False
+        self.pull_events: list[dict] | None = None  # what a pull streams; None = two plain lines
+        self.pulls: list[tuple[int, str]] = []
+        self.restarted: list[str] = []
         self._n = 0
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
@@ -37,10 +40,21 @@ class FakePortainer:
         if env in self.offline:
             return httpx.Response(502, json={"message": "unreachable"})
         mine = self.containers[env]
+        if rest == "/info":
+            return httpx.Response(200, json={
+                "Name": self.envs[env], "NCPU": 4, "MemTotal": 8 * 2**30, "Architecture": "aarch64",
+                "OperatingSystem": "Debian", "ServerVersion": "27.1", "ContainersRunning": len(mine),
+            })
+        if rest.startswith("/images/") and rest.endswith("/json"):
+            image = rest[len("/images/"):-len("/json")]
+            if image not in self.images[env]:
+                return httpx.Response(404, json={"message": "No such image"})
+            return httpx.Response(200, json={"Id": f"sha256:{image}", "Size": 500_000_000, "Created": "2026-12-01T10:00:00Z"})
         if rest == "/containers/json":
             assert json.loads(q["filters"]) == {"label": ["orchestrator.managed=true"]}
             return httpx.Response(200, json=[
-                {"Id": i, "Names": [f"/{c['name']}"], "Image": c["Image"], "Labels": c["Labels"], "State": c["State"]}
+                {"Id": i, "Names": [f"/{c['name']}"], "Image": c["Image"], "Labels": c["Labels"], "State": c["State"],
+                 "Status": "Up 3 days", "ImageID": c.get("ImageID", f"sha256:{c['Image']}")}
                 for i, c in mine.items()
             ])
         if rest == "/containers/create":
@@ -63,8 +77,23 @@ class FakePortainer:
             if image not in self.registry:
                 return httpx.Response(200, headers=stream, text='{"status":"Pulling"}\r\n{"error":"pull access denied"}')
             self.images[env].add(image)
+            self.pulls.append((env, image))
+            if self.pull_events is not None:
+                return httpx.Response(200, headers=stream, text="".join(json.dumps(e) + "\r\n" for e in self.pull_events))
             return httpx.Response(200, headers=stream, text='{"status":"Pulling"}\r\n{"status":"Downloaded"}\r\n')
         cid, action = re.fullmatch(r"/containers/(\w+)(/\w+)?", rest).groups()
+        if action == "/stats":
+            return httpx.Response(200, json={
+                "cpu_stats": {"cpu_usage": {"total_usage": 300}, "system_cpu_usage": 2000, "online_cpus": 4},
+                "precpu_stats": {"cpu_usage": {"total_usage": 100}, "system_cpu_usage": 1000},
+                "memory_stats": {"usage": 700 * 2**20, "limit": 2**30, "stats": {"inactive_file": 100 * 2**20}},
+            })
+        if action == "/logs":
+            line = b"connected to redis\n"
+            return httpx.Response(200, content=b"\x01\x00\x00\x00" + len(line).to_bytes(4, "big") + line)
+        if action == "/restart":
+            self.restarted.append(cid)
+            return httpx.Response(204)
         if req.method == "DELETE":
             assert q["v"] == "true"  # else every removed worker leaves a volume behind
             del mine[cid]

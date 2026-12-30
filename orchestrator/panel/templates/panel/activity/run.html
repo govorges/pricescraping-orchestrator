@@ -1,0 +1,151 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/activity/_run.html" as run_ui %}
+{% set job = d.job %}
+{% set product = pname(job.query_object_id) %}
+{% set vendor = vname(job.vendor_id) %}
+{% block title %}{{ product }} at {{ vendor }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='activity.css') }}">{% endblock %}
+{% block crumbs %}
+<nav class="crumbs" aria-label="Breadcrumb">
+  <a href="{{ url_for('activity.timeline') }}">Activity</a><span>/</span>
+  <a href="{{ url_for('prices.product', qid=job.query_object_id) }}">{{ product }}</a><span>/</span>
+  <span>Run {{ ui.when(d.view.at) }}</span>
+</nav>
+{% endblock %}
+{% block lead %}{{ ui.state(d.view.level, d.view.status) }} · {{ d.view.result }}{% endblock %}
+{% block actions %}
+{{ run_ui.buttons(d, open_new=True) }}
+<a class="btn" href="{{ url_for('activity.timeline', product=job.query_object_id, vendor=job.vendor_id) }}">Other runs like it</a>
+{% endblock %}
+
+{% macro listing_title(tracked_id, title) -%}
+{% if tracked_id %}<a href="{{ url_for('prices.listing', tracked_id=tracked_id) }}">{{ title or 'No title' }}</a>{% else %}{{ title or 'No title' }}{% endif %}
+{%- endmacro %}
+
+{% block body %}
+<div class="cols">
+  <div class="main">
+    {% if d.obs and not d.view.failed %}
+    <div class="figs">
+      <div class="fig"><b>{{ d.obs.listings_found }}</b><span>found on the page</span></div>
+      <div class="fig"><b>{{ d.obs.listings_kept }}</b><span>kept{% if lists.compared and lists.kept %} · {{ lists.new }} new{% endif %}</span></div>
+      <div class="fig"><b>{{ lists.dropped | length }}</b><span>left out</span></div>
+      <div class="fig"><b>{{ d.obs.price_median | money }}</b><span>median price{% if d.obs.price_low is not none %} · lowest {{ d.obs.price_low | money }}{% endif %}</span></div>
+    </div>
+    {% endif %}
+
+    {% if d.view.failed or job.error_type or job.error_message %}
+    <section class="sec">
+      <div class="sec-head"><h2>{{ 'What went wrong' if d.view.failed else 'A problem on the way' }}</h2></div>
+      <p>{% if d.view.failed %}{{ d.view.result }}. {% if job.status == 'dead' %}The queue gave up on this run; running it again starts afresh.{% else %}Nothing usable came back.{% endif %}{% else %}The run finished, but part of the result may be missing.{% endif %}</p>
+      {% if job.error_type or job.error_message %}
+      <details style="margin-top:10px"><summary>What the worker reported</summary>
+        <pre class="log">{{ job.error_type or 'Error' }}{% if job.error_message %}: {{ job.error_message }}{% endif %}</pre>
+      </details>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if d.view.excluded %}
+    <div class="notice">
+      <i class="dot warn"></i>
+      <div class="body"><b>This run is left out of the price trend</b>
+        <div class="lbl">The product's price, its charts and cost per frame skip it, and it does not count when deciding which listings are gone.</div></div>
+      {{ ui.post(url_for('activity.run_trend', job_id=job.job_id), 'Put it back', 'btn sm', fields={'include': '1'}) }}
+    </div>
+    {% endif %}
+
+    {% if d.items or reviewed %}
+    <section class="sec">
+      <div class="sec-head"><h2>To review</h2>{% if d.items %}<span class="lbl">{{ d.items | length }} open from this run</span>{% endif %}
+        <a class="more" href="{{ url_for('activity.review', product=job.query_object_id) }}">Everything about {{ product }}</a></div>
+      {{ ui.look(d.items) }}
+      {% if reviewed %}
+      <div class="lbl" style="padding:{{ '16px' if d.items else '0' }} 0 8px">Already reviewed</div>
+      {{ ui.look(reviewed) }}
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if lists.kept or not d.view.failed %}
+    <section class="sec">
+      <div class="sec-head"><h2>Listings it kept</h2>
+        <span class="lbl">{{ lists.kept | length }}, cheapest first
+          {%- if lists.previous %} · {{ lists.new }} new, {{ lists.repriced }} repriced since <a href="{{ url_for('activity.run', job_id=lists.previous.job_id) }}">the run before</a> {{ lists.previous.observed_at | ago }}
+          {%- elif lists.compared and lists.kept %} · the first run of this product at {{ vendor }}{% endif %}</span>
+        {% if lists.kept | length > 10 %}<div class="tools"><label class="search"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg><input type="search" data-filter="#kept" placeholder="Filter by title" aria-label="Filter the kept listings by title"></label></div>{% endif %}
+      </div>
+      {% if lists.kept %}
+      <div class="scroll"><table class="t" id="kept">
+        <thead><tr><th>Listing</th><th class="r">Price</th><th style="padding-left:24px">Since the run before</th><th>Sold as</th><th></th></tr></thead>
+        <tbody>
+          {% for k in lists.kept %}{% set l = k.listing %}
+          <tr data-text="{{ l.title or '' }}">
+            <td>{{ listing_title(l.tracked_listing_id, l.title) }}{% if l.hidden %} <span class="lbl">· hidden</span>{% endif %}</td>
+            <td class="r num">{{ l.price | money }}</td>
+            <td style="padding-left:24px">{% if k.new %}New{% elif k.before is not none %}<span class="{{ 'down' if l.price < k.before else 'up' }}">{{ '↓' if l.price < k.before else '↑' }} {{ (l.price - k.before) | abs | money }}</span> <span class="lbl">from {{ k.before | money }}</span>{% else %}<span class="lbl">—</span>{% endif %}</td>
+            <td class="lbl">{{ {'auction': 'Auction', 'buy_now': 'Buy now'}.get(l.listing_type, '—') }}</td>
+            <td class="r">{% if l.link %}<a href="{{ l.link }}" target="_blank" rel="noopener noreferrer">At {{ vendor }}</a>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      {{ ui.empty('It kept no listings', 'The run has not finished.' if d.view.open else 'Every listing found was left out, or nothing was found.') }}
+      {% endif %}
+      {% if lists.missing %}
+      <p class="lbl" style="margin-top:10px">{{ lists.missing }} listing{{ 's' if lists.missing != 1 }} from the run before {{ "aren't" if lists.missing != 1 else "isn't" }} in this one. {{ 'They count' if lists.missing != 1 else 'It counts' }} as gone only if the next run misses {{ 'them' if lists.missing != 1 else 'it' }} too, because search results shuffle between runs.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if lists.gone %}
+    <section class="sec">
+      <div class="sec-head"><h2>Gone since</h2><span class="lbl">missing from this run and the one before it, so probably sold or ended</span></div>
+      {% for t in lists.gone %}
+      <a class="line" href="{{ url_for('prices.listing', tracked_id=t.id) }}">
+        <span class="grow">{{ t.title or t.canonical_url }}</span><span class="lbl">last seen at</span><span class="num">{{ t.last_price | money }}</span>
+      </a>
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if lists.dropped or not d.view.failed %}
+    <section class="sec">
+      <div class="sec-head"><h2>Listings it left out</h2>
+        <span class="lbl">{% if lists.dropped %}{% for why, n in lists.drop_groups[:4] %}{{ n }} {{ why }}{{ ' · ' if not loop.last }}{% endfor %}{% else %}found on the page, but not kept{% endif %}</span>
+        <a class="more" href="{{ url_for('prices.product_settings', qid=job.query_object_id) }}">Its filters</a></div>
+      {% if lists.dropped %}
+      <div class="scroll"><table class="t">
+        <thead><tr><th>Listing</th><th>Why</th></tr></thead>
+        <tbody>
+          {% for x in lists.dropped %}
+          <tr><td>{{ x.title or 'No title was read' }}</td><td class="lbl" title="{{ x.reason }}">{{ x.reason | drop_reason }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      <p class="lbl">Nothing was left out{% if lists.kept %}: every listing found was kept{% endif %}.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+  </div>
+
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>This run</h2></div>
+      {{ run_ui.facts(d) }}
+    </section>
+    <details>
+      <summary>For the API and the logs</summary>
+      <dl class="kv" style="margin-top:8px">
+        <dt>Run id</dt><dd class="mono">{{ job.job_id }}</dd>
+        <dt>Queue message</dt><dd class="mono">{{ job.msg_id or '—' }}</dd>
+        <dt>Attempt</dt><dd>{{ job.attempt }}</dd>
+        <dt>Stamp</dt><dd class="mono">{{ job.scheduled_by or '—' }}</dd>
+      </dl>
+    </details>
+  </aside>
+</div>
+{% endblock %}

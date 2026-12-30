@@ -17,6 +17,7 @@ dependencies = [
     "docker==7.1.0",
     "python-dotenv==1.0.1",
     "waitress==3.0.2",
+    "anthropic==2.25.0",
 ]
 
 [project.optional-dependencies]
@@ -41,14 +42,15 @@ packages = [
     "orchestrator",
     "orchestrator.api",
     "orchestrator.provisioning",
-    "orchestrator.ui",
+    "orchestrator.panel",
+    "orchestrator.review",
 ]
 
 [tool.setuptools.dynamic]
 version = { attr = "orchestrator.version.__version__" }
 
 [tool.setuptools.package-data]
-"orchestrator.ui" = ["templates/*.html", "templates/partials/*.html", "static/*"]
+"orchestrator.panel" = ["templates/panel/*.html", "templates/panel/*/*.html", "static/*", "static/fonts/*"]
 
 [tool.ruff]
 line-length = 100
@@ -60,4 +62,5 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # test modules share helpers as tests.<module>
 addopts = "-q"

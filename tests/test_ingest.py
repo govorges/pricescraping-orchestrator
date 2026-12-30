@@ -88,7 +88,7 @@ def test_run_page_shows_dropped_listing_reasons(client):
     }
     assert client.post(PATH, json=payload, headers=AUTH).status_code == 202
 
-    page = client.get(f"/runs/{job_id}")
+    page = client.get(f"/activity/runs/{job_id}")
     assert page.status_code == 200
     assert b"Sketchy Bundle" in page.data
     assert b"excluded_phrases_found" in page.data

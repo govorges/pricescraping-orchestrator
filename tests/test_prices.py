@@ -54,8 +54,8 @@ def test_deleting_a_listing_recomputes_every_run_it_was_in(client):
     _run(client, "r2", "2026-09-26T03:19:00Z", [CHEAP, *REST])
     assert _obs("r1").price_low == 130.0
 
-    r = client.post(f"/tracked/{_tracked_id(1)}/delete")
-    assert r.status_code == 302
+    r = client.post(f"/prices/listings/{_tracked_id(1)}/delete")
+    assert r.status_code == 303
     assert _obs("r1").price_low == 189.0 and _obs("r2").price_low == 189.0
     with session_scope() as db:
         rows = db.query(Listing).filter_by(price=130.0).all()
@@ -65,7 +65,7 @@ def test_deleting_a_listing_recomputes_every_run_it_was_in(client):
 def test_deleting_a_runs_only_listing_clears_its_prices(client):
     """If the deleted listing was all a run kept, the run ends up with no price rather than the old one."""
     _run(client, "solo", "2026-09-25T21:19:00Z", [CHEAP])
-    client.post(f"/tracked/{_tracked_id(1)}/delete")
+    client.post(f"/prices/listings/{_tracked_id(1)}/delete")
     o = _obs("solo")
     assert (o.price_low, o.price_median, o.listings_kept) == (None, None, 0)
 
@@ -75,9 +75,9 @@ def test_hiding_and_unhiding_recompute_every_run(client):
     _run(client, "r1", "2026-09-25T21:19:00Z", [CHEAP, *REST])
     _run(client, "r2", "2026-09-26T03:19:00Z", [CHEAP, *REST])
     tid = _tracked_id(1)
-    client.post(f"/tracked/{tid}/hide")
+    client.post(f"/prices/listings/{tid}/hide")
     assert _obs("r1").price_low == 189.0 and _obs("r2").price_low == 189.0
-    client.post(f"/tracked/{tid}/unhide")
+    client.post(f"/prices/listings/{tid}/unhide")
     assert _obs("r1").price_low == 130.0 and _obs("r2").price_low == 130.0
 
 
@@ -86,7 +86,7 @@ def test_applying_excludes_recomputes_runs(client):
     with session_scope() as db:
         db.add(QueryObject(id=QID, content="RTX 5090", exclude=["triple fan"]))
     _run(client, "r1", "2026-09-25T21:19:00Z", [CHEAP, *REST])
-    client.post(f"/queries/{QID}/apply-excludes")
+    client.post(f"/prices/p/{QID}/apply-exclusions")
     assert _obs("r1").price_low == 189.0
 
 
@@ -112,11 +112,11 @@ def test_recompute_ignores_rows_whose_tracked_listing_is_gone(client):
     assert _obs("r1").price_low == 189.0
 
 
-def test_cost_per_frame_marks_prices_from_an_older_run():
+def test_cost_per_frame_marks_prices_from_an_older_run(settings):
     """When a GPU's newest run at the vendor has no price (it failed), the price shown is flagged as older."""
     from datetime import datetime, timedelta, timezone
 
-    from orchestrator.ui.cost_per_frame import cost_per_frame_rows
+    from orchestrator.costperframe import cost_per_frame_rows
 
     now = datetime.now(timezone.utc)
     bench = [{"name": "GeForce RTX 5090", "msrp": 1999.0, "fps": {"1440p": 100.0}}]

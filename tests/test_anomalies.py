@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import copy
+import html
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -72,12 +74,31 @@ NORMAL = [1950.0, 1980.0, 2000.0, 2010.0, 2030.0, 2050.0]
 # ---- detection ----------------------------------------------------------------
 
 
+def _review(client, query: str = "") -> str:
+    r = client.get(f"/activity/review{query}")
+    assert r.status_code == 200
+    return html.unescape(r.get_data(as_text=True))
+
+
+def _count_by_kind(page: str, words: str) -> int:
+    """The count the review page's rail shows beside a kind."""
+    found = re.search(rf'{words}(?:</b>)?</span><span class="num">(\d+)</span>', page)
+    return int(found[1]) if found else 0
+
+
+def _act(client, key: str | list[str], action: str, **fields):
+    """Press one of the attention list's buttons."""
+    return client.post("/attention/act", data={"key": key, "action": action, **fields})
+
+
 def test_inbox_counts_each_anomaly_once(client):
-    """Regression: the type and status chips count anomalies, not anomalies squared."""
+    """Regression: the counts by kind count anomalies, not anomalies squared."""
     _run(client, 1, [*NORMAL, 100.0, 7000.0])
     _run(client, 2, [*NORMAL, 110.0, 7100.0])
-    inbox = client.get("/anomalies").get_data(as_text=True)
-    assert ">Outlier listings 4<" in inbox and ">Open 4<" in inbox
+    inbox = _review(client)
+    assert _count_by_kind(inbox, "Outlier listing") == 4
+    assert inbox.count('data-key="anomaly:') == 4
+    assert "Dismiss all 4 flags in view" in inbox
 
 
 def test_low_and_high_outliers_are_flagged_once_and_auctions_skipped(client):
@@ -136,7 +157,7 @@ def test_listing_price_cut_near_the_median_is_flagged(client):
 def test_broken_looking_run_is_flagged_and_left_out_of_trends(client):
     """A run keeping 1 listing where 30 is normal is a health anomaly; by default the run is left out of trends,
     so it doesn't count toward product prices or against listings' 'still for sale' status."""
-    from orchestrator.ui.insights import _leaderboard
+    from orchestrator.pricestats import summaries
 
     for n in range(1, 4):
         _run(client, n, NORMAL, kept=30, found=32)
@@ -148,8 +169,7 @@ def test_broken_looking_run_is_flagged_and_left_out_of_trends(client):
         assert broken.excluded is True
         db.add(QueryObject(id=QID, content="RTX 5090"))
         db.flush()
-        row = next(r for r in _leaderboard(db) if r["id"] == QID)
-        assert row["latest_price"] == 2010.0  # the $5 run is ignored
+        assert summaries(db)[QID]["current"] == 2010.0  # the $5 run is ignored
 
 
 def test_detection_failure_never_loses_the_result(client, monkeypatch):
@@ -170,8 +190,8 @@ def test_hide_listing_action_hides_it_and_recomputes_the_run(client):
     """Hiding the outlier takes it out of the run's stored low price and marks the anomaly reviewed."""
     _run(client, 1, [*NORMAL, 100.0])
     a = _anomalies("outlier")[0]
-    r = client.post(f"/anomalies/{a.id}/resolve", data={"action": "hide_listing"})
-    assert r.status_code == 302
+    r = _act(client, f"anomaly:{a.id}", "hide_listing")
+    assert r.status_code == 303 and r.location == "/activity/review"
     with session_scope() as db:
         assert db.get(TrackedListing, a.tracked_listing_id).hidden is True
         assert db.query(PriceObservation).filter_by(job_id="run-1").one().price_low == 1950.0
@@ -185,7 +205,7 @@ def test_exclude_phrase_action_adds_the_phrase_and_hides_matches(client):
         db.add(QueryObject(id=QID, content="RTX 5090"))
     _run(client, 1, [*NORMAL, 100.0], titles={6: "RTX 5090 box only, no card"})
     a = _anomalies("outlier")[0]
-    client.post(f"/anomalies/{a.id}/resolve", data={"action": "exclude_phrase", "phrase": "box only"})
+    _act(client, f"anomaly:{a.id}", "exclude_phrase", phrase="box only")
     with session_scope() as db:
         assert "box only" in db.get(QueryObject, QID).exclude
         assert db.get(TrackedListing, a.tracked_listing_id).hidden is True
@@ -195,12 +215,43 @@ def test_exclude_phrase_action_adds_the_phrase_and_hides_matches(client):
 def test_run_trends_toggle(client):
     """The run page can leave a run out of trends and put it back."""
     _run(client, 1, NORMAL)
-    client.post("/runs/run-1/trends", data={})
+    r = client.post("/activity/runs/run-1/trend", data={})
+    assert r.status_code == 303 and r.location == "/activity/runs/run-1"
     with session_scope() as db:
         assert db.query(PriceObservation).filter_by(job_id="run-1").one().excluded is True
-    client.post("/runs/run-1/trends", data={"include": "1"})
+    assert "run=run-1" in client.get("/activity?show=left-out").get_data(as_text=True)  # listed under that filter
+    assert "Put back in the trend" in client.get("/activity?show=left-out&run=run-1").get_data(as_text=True)
+    assert "This run is left out of the price trend" in client.get("/activity/runs/run-1").get_data(as_text=True)
+    client.post("/activity/runs/run-1/trend", data={"include": "1", "next": "/activity?run=run-1"})
     with session_scope() as db:
         assert db.query(PriceObservation).filter_by(job_id="run-1").one().excluded is False
+    assert "run=run-1" not in client.get("/activity?show=left-out").get_data(as_text=True)
+    assert client.post("/activity/runs/no-such-run/trend").status_code == 303  # said on the page, nothing changed
+
+
+def test_dismiss_all_in_view_then_reopen_one(client):
+    """The inbox's one button dismisses every flag it lists; the reviewed view says what was decided
+    and can put a flag back."""
+    _run(client, 1, [*NORMAL, 100.0, 7000.0])
+    keys = re.findall(r'<input type="hidden" name="key" value="(anomaly:\d+)">\s*<input type="hidden" name="action" value="dismiss"',
+                      _review(client))
+    form = re.search(r'<form[^>]*style="margin-left:auto">(.*?)</form>', _review(client), re.S)[1]
+    listed = re.findall(r'name="key" value="(anomaly:\d+)"', form)
+    assert len(listed) == 2 and set(keys) <= set(listed)
+
+    r = _act(client, listed, "dismiss", next="/activity/review")
+    assert r.status_code == 303
+    assert all(a.status == "reviewed" and a.resolution == "Dismissed" for a in _anomalies())
+    assert 'data-key="anomaly:' not in _review(client)
+
+    reviewed = _review(client, "?view=reviewed")
+    assert reviewed.count('data-key="anomaly:') == 2 and "Dismissed" in reviewed and ">Reopen<" in reviewed
+    assert reviewed.count('data-key="anomaly:') == _review(client, "?view=reviewed&kind=outlier").count('data-key="anomaly:')
+    assert 'data-key="anomaly:' not in _review(client, "?view=reviewed&kind=move")
+
+    _act(client, listed[0], "reopen", next="/activity/review?view=reviewed")
+    assert [a.status for a in _anomalies()].count("open") == 1
+    assert _review(client).count('data-key="anomaly:') == 1
 
 
 # ---- rules ---------------------------------------------------------------------------
@@ -261,34 +312,46 @@ def test_preview_counts_without_saving(client):
 # ---- pages ------------------------------------------------------------------------------
 
 
-def test_inbox_rules_and_product_pages_show_anomalies(client):
-    """The inbox lists and explains the anomaly, the sidebar counts it, the product shows a banner, the run page
-    links it, and the rules page renders, tests and saves."""
+def test_review_run_and_rules_pages_show_anomalies(client, fake_redis):
+    """The inbox lists the anomaly with its buttons, the navigation counts it, the timeline flags its run, the
+    run page shows it, and the rules page renders, tests and saves."""
     with session_scope() as db:
         db.add(Vendor(identifier="usa_ebay", name="eBay US", config={}))
         db.add(QueryObject(id=QID, content="RTX 5090"))
+        db.add(Category(id="gpu", name="GPUs"))
     _run(client, 1, [*NORMAL, 100.0])
     a = _anomalies("outlier")[0]
 
-    inbox = client.get("/anomalies").get_data(as_text=True)
-    assert "Listing priced 95% below the median" in inbox
-    assert ">Outlier listings 1<" in inbox and ">Open 1<" in inbox
-    assert "Every listing kept in this run" in inbox  # the strip chart
-    assert "Hide listing" in inbox and "Exclude phrase" in inbox
-    assert 'title="1 open"' in inbox  # sidebar badge
+    inbox = _review(client)
+    assert "RTX 5090: listing priced 95% below the median" in inbox
+    assert _count_by_kind(inbox, "Outlier listing") == 1
+    assert "Hide the listing" in inbox and "Exclude a phrase" in inbox and "Not an outlier" in inbox
+    assert 'title="2 to review"' in inbox  # navigation badge: the anomaly, and the product nothing schedules
+    only = _review(client, f"?kind=outlier&product={QID}")
+    assert only.count('<div class="look"') == 1 and f'data-key="anomaly:{a.id}"' in only
+    assert 'data-key="anomaly:' not in _review(client, "?product=something-else")
 
-    overview = client.get(f"/products/{QID}").get_data(as_text=True)
-    assert "anom-banner" in overview and "1 open anomaly" in overview
-    run = client.get("/runs/run-1").get_data(as_text=True)
-    assert f"id={a.id}" in run
+    flagged = client.get("/activity?show=flagged").get_data(as_text=True)
+    assert 'title="1 to review"' in flagged and "run=run-1" in flagged
+    assert f'data-key="anomaly:{a.id}"' in client.get("/activity?run=run-1").get_data(as_text=True)  # in the rail
+    run = client.get("/activity/runs/run-1").get_data(as_text=True)
+    assert f'data-key="anomaly:{a.id}"' in run and "Hide the listing" in run
 
-    assert client.get("/anomalies/rules").status_code == 200
-    test = client.post("/anomalies/rules", data={"scope": "default", "intent": "test", "outlier.present": "1",
-                                                 "outlier.enabled": "on", "outlier.low_pct": "45"})
-    assert b"unsaved" in test.data
-    saved = client.post("/anomalies/rules", data={"scope": "default", "intent": "save", "move.present": "1"})
-    assert saved.status_code == 302
+    assert client.get("/activity/rules").status_code == 200
+    assert client.get("/activity/rules?scope=gpu").status_code == 200
+    assert client.get("/activity/rules?scope=no-such-category").status_code == 404
+    test = client.post("/activity/rules", data={"scope": "default", "intent": "test", "outlier.present": "1",
+                                                "outlier.enabled": "on", "outlier.low_pct": "45"})
+    assert b"not saved yet" in test.data and b"would have been flagged" in test.data
+    assert rules_for_scope("default") == {}
+    saved = client.post("/activity/rules", data={"scope": "default", "intent": "save", "move.present": "1"})
+    assert saved.status_code == 303 and saved.location == "/activity/rules"
     assert rules_for_scope("default") == {"move": {"enabled": False}}
+    saved = client.post("/activity/rules", data={"scope": "gpu", "intent": "save", "cut.present": "1",
+                                                 "cut.enabled": "on", "cut.min_pct": "25"})
+    assert saved.location == "/activity/rules?scope=gpu"
+    assert rules_for_scope("gpu") == {"cut": {"min_pct": 25}}
+    assert "its own settings" in client.get("/activity/rules?scope=gpu").get_data(as_text=True)
 
 
 def rules_for_scope(scope: str) -> dict:

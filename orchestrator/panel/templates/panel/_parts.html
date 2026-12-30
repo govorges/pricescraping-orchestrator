@@ -1,0 +1,141 @@
+{# The parts every page is built from. Import with:  {% import "panel/_parts.html" as ui %} #}
+
+{# A moment. Written in UTC and rewritten by the page in the viewer's own time zone. #}
+{% macro when(dt) -%}
+{% if dt %}<time datetime="{{ dt | iso }}" data-local>{{ dt | clock }}</time>{% else %}—{% endif %}
+{%- endmacro %}
+
+{# A status: coloured dot plus a word. level: ok | warn | crit | idle #}
+{% macro state(level, word) -%}
+<span class="state"><i class="dot {{ level }}"></i>{{ word }}</span>
+{%- endmacro %}
+
+{# A current price, on the yellow label. #}
+{% macro tag(value) -%}
+{% if value is not none %}<span class="tag">{{ value | money }}</span>{% else %}<span class="lbl">no price yet</span>{% endif %}
+{%- endmacro %}
+
+{# A percentage change: blue when it got cheaper, orange when dearer. #}
+{% macro delta(value) -%}
+{% set c = value | change %}{% if c %}<span class="num {{ c.dir }}">{{ c.text }}</span>{% else %}<span class="lbl">—</span>{% endif %}
+{%- endmacro %}
+
+{# A small trend line. dir: down | up | '' #}
+{% macro spark(values, dir='') -%}
+{% set pts = values | spark %}
+{%- if pts %}<svg class="spark {{ dir }}" viewBox="0 0 84 28" aria-hidden="true"><polyline points="{{ pts }}"/></svg>{% else %}<span style="width:84px;flex:none"></span>{% endif %}
+{%- endmacro %}
+
+{# A button that posts. fields: extra hidden inputs. The page comes back to where it was. #}
+{% macro post(url, label, cls='btn', confirm='', fields={}, next=None, title='') -%}
+<form class="inline" method="post" action="{{ url }}">
+  {%- for name, value in fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor -%}
+  <input type="hidden" name="next" value="{{ next or here() }}">
+  <button class="{{ cls }}" type="submit"{% if confirm %} data-confirm="{{ confirm }}"{% endif %}{% if title %} title="{{ title }}"{% endif %}>{{ label }}</button>
+</form>
+{%- endmacro %}
+
+{# The tab row under a page head. items: [(label, url, count or none, is_current)] #}
+{% macro tabs(items, label='Views') -%}
+<nav class="tabs" aria-label="{{ label }}">
+  {% for text, url, n, current in items %}
+  <a href="{{ url }}"{% if current %} aria-current="page"{% endif %}>{{ text }}{% if n is not none %} <span class="lbl">{{ n }}</span>{% endif %}</a>
+  {% endfor %}
+</nav>
+{%- endmacro %}
+
+{# Breadcrumb. items: [(label, url or none)] #}
+{% macro crumbs(items) -%}
+<nav class="crumbs" aria-label="Breadcrumb">
+  {% for text, url in items %}{% if not loop.first %}<span>/</span>{% endif %}{% if url %}<a href="{{ url }}">{{ text }}</a>{% else %}<span>{{ text }}</span>{% endif %}{% endfor %}
+</nav>
+{%- endmacro %}
+
+{# What Claude decided about an item that needs a look (orchestrator.review), under the item.
+   A suggestion waits for a yes or a no; the yes goes through the same door as the item's own
+   buttons. #}
+{% macro reviewed(item, next=None) -%}
+{% set d = review_of(item) %}
+{% if d %}
+<div class="rv {{ d.status }}">
+  <span class="rv-by" title="{{ d.reviewer }}, {{ d.created_at | ago }}">Claude</span>
+  <div class="rv-say">
+    {% if d.status == 'suggested' %}<b>Suggests: {{ d.action_label }}{% if d.phrase %} “{{ d.phrase }}”{% endif %}</b> <span class="lbl">{{ d.confidence }} confidence</span>
+    {% elif d.status == 'failed' %}<b>Tried: {{ d.action_label }}</b> <span class="lbl crit">{{ d.outcome }}</span>
+    {% else %}<b>Left for you</b>{% endif %}
+    <div>{{ d.finding }} {{ d.reasoning }}</div>
+    {% if d.next_step %}<div><span class="lbl">Next:</span> {{ d.next_step }}</div>{% endif %}
+  </div>
+  {% if d.status == 'suggested' %}
+  <div class="rv-acts">
+    {{ post(url_for('panel.review_accept', decision_id=d.id), 'Do it', 'btn sm pri', next=next) }}
+    {{ post(url_for('panel.review_decline', decision_id=d.id), 'No', 'btn sm', next=next, title='Set the suggestion aside and keep the item open') }}
+  </div>
+  {% endif %}
+</div>
+{% else %}
+{% set within = reviews_within(item) %}
+{% if within %}<div class="rv left"><span class="rv-by">Claude</span><div class="rv-say">Went through {{ within.count }} of these one by one{% if within.suggested %}, with a suggestion for {{ within.suggested }}{% endif %}. <a href="{{ url_for('panel.reviews') }}">See what it found</a></div></div>{% endif %}
+{% endif %}
+{%- endmacro %}
+
+{# Things that need a look (orchestrator.panel.attention items), each with its own buttons.
+   The same rows on every page; every button posts to the one attention endpoint. #}
+{% macro look(items, boxed=False, next=None) -%}
+{% for item in items %}
+<div class="look{{ ' boxed' if boxed }}" data-key="{{ item.key }}">
+  <i class="dot {{ item.level }}"></i>
+  <div class="body">
+    <b>{{ item.title }}</b>
+    <div class="lbl">{{ item.detail }}{% for l in item.links %}{% if item.detail or not loop.first %} · {% endif %}<a href="{{ l.url }}">{{ l.label }}</a>{% endfor %}</div>
+  </div>
+  <div class="acts">
+    {% for a in item.acts | sort(attribute='primary') %}
+    <form class="inline{{ ' ask' if a.ask }}" method="post" action="{{ url_for('panel.act_view') }}">
+      <input type="hidden" name="key" value="{{ item.key }}"><input type="hidden" name="action" value="{{ a.name }}">
+      <input type="hidden" name="next" value="{{ next or here() }}">
+      {% if a.ask %}<input name="phrase" required placeholder="{{ a.ask }}" aria-label="{{ a.label }}">{% endif %}
+      <button class="btn sm{{ ' pri' if a.primary }}" type="submit"{% if a.confirm %} data-confirm="{{ a.confirm }}"{% endif %}>{{ a.label }}</button>
+    </form>
+    {% endfor %}
+  </div>
+  {{ reviewed(item, next) }}
+</div>
+{% endfor %}
+{%- endmacro %}
+
+{# One run as a row (orchestrator.panel.runview.RunView). Used by Today and product pages;
+   the Activity timeline has its own, wider row. #}
+{% macro run_line(r, show_product=True) -%}
+<a class="line" href="{{ url_for('activity.run', job_id=r.id) }}">
+  <span class="when">{{ r.at | ago }}</span>
+  {{ state(r.level, r.status) }}
+  <span class="grow">{% if show_product %}<b>{{ pname(r.job.query_object_id) }}</b> <span class="lbl">at {{ vname(r.job.vendor_id) }}</span>{% else %}{{ vname(r.job.vendor_id) }}{% endif %}</span>
+  <span class="lbl">{{ r.result }}</span>
+</a>
+{%- endmacro %}
+
+{# An empty state. Call it with the action buttons as its body. #}
+{% macro empty(title, text='') -%}
+<div class="empty"><b>{{ title }}</b>{{ text }}{% if caller %}<div class="actions">{{ caller() }}</div>{% endif %}</div>
+{%- endmacro %}
+
+{# A line chart drawn by panel.js. series: [{"name": ..., "points": [[ms, value], ...]}],
+   marks: [{"t": ms, "v": value, "label": ..., "level": "warn"}]. Pass vendors in a stable order. #}
+{% macro chart(series, marks=[], label='Price over time', empty_text='No prices yet.') -%}
+<div class="chart-wrap">
+  <svg class="chart" role="img" aria-label="{{ label }}" data-chart='{{ {"series": series, "marks": marks} | tojson | forceescape }}'></svg>
+  <div class="empty chart-empty" hidden>{{ empty_text }}</div>
+</div>
+{%- endmacro %}
+
+{# Previous / next for a paged list. page: has number, pages, total; url_for_page: callable #}
+{% macro pager(number, pages, total, url_for_page, noun='row') -%}
+{% if pages > 1 %}
+<nav class="pager" aria-label="Pages">
+  {% if number > 1 %}<a class="btn sm" href="{{ url_for_page(number - 1) }}">Previous</a>{% endif %}
+  <span>Page {{ number }} of {{ pages }} · {{ '{:,}'.format(total) }} {{ noun }}{{ 's' if total != 1 }}</span>
+  {% if number < pages %}<a class="btn sm" href="{{ url_for_page(number + 1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{%- endmacro %}

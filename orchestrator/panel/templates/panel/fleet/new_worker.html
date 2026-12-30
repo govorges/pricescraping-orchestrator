@@ -1,0 +1,69 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}Add a worker{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Fleet', url_for('fleet.index')), ('Add a worker', none)]) }}{% endblock %}
+{% block lead %}Workers are started through {{ provider_name }}. Once it starts, this page follows the image pull and the start-up step by step.{% endblock %}
+{% block body %}
+{% if problem %}
+<div class="notice"><i class="dot crit"></i><div class="body"><b>{{ provider_name }} does not answer, so no worker can be added</b><div class="lbl">{{ problem }}</div></div>
+  <a class="btn sm" href="{{ url_for('fleet.new_worker') }}">Try again</a></div>
+{% else %}
+<div class="cols">
+  <form class="main form" method="post" action="{{ url_for('fleet.add_worker') }}" style="max-width:none">
+    <div class="pair">
+      {% if machines %}
+      <label class="fld">Machine
+        <select name="target" hx-get="{{ url_for('fleet.check_worker') }}" hx-include="[name=image]" hx-target="#check" hx-swap="outerHTML">
+          {% for m in machines %}
+          <option value="{{ m.name }}"{% if m.name == target %} selected{% endif %}>{{ m.name }}{% if m.facts and m.facts.ok %} · {{ m.facts.cpus }} cores, {{ m.facts.memory_bytes | size }}{% elif m.facts %} · does not answer{% endif %}{% if m.workers %} · {{ m.workers }} worker{{ 's' if m.workers != 1 }} now{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endif %}
+      <label class="fld">Name
+        <input name="name" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}" placeholder="chosen for you if left empty" autocomplete="off">
+        <span class="hint">What this group of workers is called everywhere. Letters, digits, dot, dash, underscore.</span>
+      </label>
+    </div>
+    <div class="pair">
+      <label class="fld">Workers
+        <input type="number" name="replicas" value="1" min="1" max="50" required>
+        <span class="hint">Each takes one run at a time.</span>
+      </label>
+      <label class="fld">Memory each, in GB
+        <input type="number" name="memory_gb" min="0.25" step="0.25" placeholder="no limit">
+      </label>
+      <label class="fld">Cores each
+        <input type="number" name="cpu" min="1" placeholder="no limit">
+      </label>
+    </div>
+    <label class="fld">Image
+      <input name="image" value="{{ image }}" required autocomplete="off" spellcheck="false"
+             hx-get="{{ url_for('fleet.check_worker') }}" hx-include="[name=target]" hx-target="#check" hx-swap="outerHTML" hx-trigger="change, keyup changed delay:600ms">
+    </label>
+    {% if provider == 'salad' %}
+    <label class="fld">GPU class
+      <input name="gpu_class" placeholder="none" autocomplete="off">
+      <span class="hint">A SaladCloud GPU class id, if the workers need one.</span>
+    </label>
+    {% else %}
+    <label class="check"><input type="checkbox" name="refresh_image"> Pull the image even if the machine has it, in case the tag has moved</label>
+    {% endif %}
+    <div class="foot">
+      <button class="btn pri" type="submit">Add the workers</button>
+      <a class="btn" href="{{ url_for('fleet.index') }}">Cancel</a>
+    </div>
+    <details>
+      <summary>What each worker is told when it starts</summary>
+      <dl class="kv" style="grid-template-columns:minmax(120px,240px) minmax(0,1fr);margin-top:8px">
+        {% for key, value in worker_env.items() %}<dt class="mono">{{ key }}</dt><dd class="mono">{{ value }}</dd>{% endfor %}
+      </dl>
+      <p class="lbl" style="margin-top:8px">These come from the orchestrator's own settings. The addresses must be reachable from the machine the workers run on.</p>
+    </details>
+  </form>
+  <aside class="rail">
+    {% include "panel/fleet/_check.html" %}
+  </aside>
+</div>
+{% endif %}
+{% endblock %}

@@ -17,12 +17,31 @@ import base64
 import json
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import Any
 
 import httpx
 
 from orchestrator.logging import get_logger
-from orchestrator.provisioning.base import NodeInfo, NodeSpec, Provisioner, ProvisioningError
+from orchestrator.provisioning.base import (
+    ImageState,
+    Machine,
+    NodeInfo,
+    NodeSpec,
+    Provisioner,
+    ProvisioningError,
+    WorkerContainer,
+)
+from orchestrator.provisioning.progress import (
+    Cancelled,
+    PullProgress,
+    Reporter,
+    demux_logs,
+    explain_pull_error,
+    split_image,
+    usage_from_stats,
+)
 from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.provisioning.portainer")
@@ -37,8 +56,23 @@ class _NotFound(ProvisioningError):
     pass
 
 
+def _message(resp: httpx.Response) -> str:
+    try:
+        return str(resp.json().get("message") or resp.text)
+    except (ValueError, AttributeError):
+        return resp.text
+
+
+def _describe(machine: Machine) -> str:
+    memory = f"{machine.memory_bytes / 2**30:.1f} GB memory" if machine.memory_bytes else "memory unknown"
+    cores = f"{machine.cpus} core{'s' if machine.cpus != 1 else ''}"
+    return f"{machine.name} answers: {cores}, {memory}, Docker {machine.docker_version or 'version unknown'}"
+
+
 class PortainerProvider(Provisioner):
     provider = "portainer"
+    add_steps = ("check", "pull", "create", "start")
+    can_update = True
 
     def __init__(self, settings: Settings | None = None, *, client: httpx.Client | None = None) -> None:
         self._settings = s = settings or get_settings()
@@ -140,7 +174,7 @@ class PortainerProvider(Provisioner):
             meta={"environment": env_name, "containers": [c["Names"][0].lstrip("/") for c in containers]},
         )
 
-    def _run_one(self, env_id: int, node_id: str, spec: NodeSpec, index: int) -> None:
+    def _create_one(self, env_id: int, node_id: str, spec: NodeSpec, index: int) -> str:
         host_config: dict[str, Any] = {"RestartPolicy": {"Name": "unless-stopped"}, "Init": True}
         if spec.memory_mb:
             host_config["Memory"] = spec.memory_mb * 1024 * 1024
@@ -159,24 +193,55 @@ class PortainerProvider(Provisioner):
         except _NotFound:
             self._pull(env_id, spec.image)
             created = self._docker(env_id, "POST", "/containers/create", params=name, json=body)
+        return created["Id"]
+
+    def _start_one(self, env_id: int, container_id: str) -> None:
         try:
-            self._docker(env_id, "POST", f"/containers/{created['Id']}/start")
+            self._docker(env_id, "POST", f"/containers/{container_id}/start")
         except ProvisioningError:
-            self._remove(env_id, created["Id"])
+            self._remove(env_id, container_id)
             raise
 
-    def _pull(self, env_id: int, image: str) -> None:
-        repo, tag = (image.rsplit(":", 1) if ":" in image.rsplit("/", 1)[-1] else (image, "latest"))
+    def _run_one(self, env_id: int, node_id: str, spec: NodeSpec, index: int) -> None:
+        self._start_one(env_id, self._create_one(env_id, node_id, spec, index))
+
+    def _pull(self, env_id: int, image: str, report: Reporter | None = None) -> PullProgress:
+        """Pull ``image`` on that machine, passing each event Docker emits to ``report``."""
+        report = report or Reporter()
+        repo, tag = split_image(image)
         log.info("pulling %s on environment %s", image, env_id)
-        # Docker answers 200 before pulling; a failure is only reported inside the stream.
-        output = self._docker(
-            env_id, "POST", "/images/create", params={"fromImage": repo, "tag": tag}, timeout=900.0,
-            headers=self._registry_auth(env_id, image),
-        )
-        if '"error"' in str(output):
-            raise ProvisioningError(
-                f"image {image!r} is neither on that machine nor pullable: {str(output).strip()[-300:]}"
-            )
+        progress = PullProgress()
+        try:
+            # Docker answers 200 before pulling; a failure is only reported inside the stream.
+            with self._client.stream(
+                "POST", f"/endpoints/{env_id}/docker/images/create", params={"fromImage": repo, "tag": tag},
+                headers=self._registry_auth(env_id, image), timeout=httpx.Timeout(900.0, connect=5.0),
+            ) as resp:
+                if resp.status_code >= 400:
+                    resp.read()
+                    raise ProvisioningError(explain_pull_error(_message(resp), image))
+                for line in resp.iter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    progress.feed(event)
+                    report.pull(event)
+                    report.check_cancelled()  # leaving the block closes the stream, which stops the pull
+        except httpx.HTTPError as exc:
+            raise ProvisioningError(f"the connection to Portainer dropped during the pull: {exc}") from exc
+        if progress.error:
+            raise ProvisioningError(explain_pull_error(progress.error, image))
+        return progress
+
+    def _image(self, env_id: int, image: str) -> dict | None:
+        """Docker's record of ``image`` on that machine, or None if it is not there."""
+        try:
+            return self._docker(env_id, "GET", f"/images/{image}/json")
+        except _NotFound:
+            return None
 
     def _registry_auth(self, env_id: int, image: str) -> dict[str, str]:
         """Point Portainer at the registry login it stores for this image, if any. The password
@@ -196,11 +261,13 @@ class PortainerProvider(Provisioner):
 
     # ---- Provisioner API ----
 
-    def create_node(self, spec: NodeSpec) -> NodeInfo:
+    def create_node(self, spec: NodeSpec, report: Reporter | None = None) -> NodeInfo:
+        report = report or Reporter()
         if spec.replicas < 1:
             raise ProvisioningError("a Portainer node needs at least one replica to exist")
         if spec.name and not _NAME_RE.fullmatch(spec.name):
             raise ProvisioningError("node names may only contain letters, digits, '.', '_' and '-'")
+        report.begin("check")
         nodes = self._by_node()
         environments = self._environments()
         if spec.target:
@@ -212,12 +279,30 @@ class PortainerProvider(Provisioner):
             for owner, _, containers in nodes.values():
                 load[owner] += len(containers)
             env_id = min(load, key=lambda i: (load[i], environments[i]))
-        node_id = spec.name or f"{environments[env_id]}-{uuid.uuid4().hex[:6]}"
+        env_name = environments[env_id]
+        node_id = spec.name or f"{env_name}-{uuid.uuid4().hex[:6]}"
         if node_id in nodes:
             raise ProvisioningError(f"node '{node_id}' already exists")
+        machine = self._machine(env_id, env_name)
+        if not machine.ok:
+            raise ProvisioningError(f"{env_name} does not answer: {machine.error}")
+        present = self._image(env_id, spec.image) is not None
+        report.finish("check", f"{_describe(machine)}; {'it has the image' if present else 'it does not have the image yet'}")
+        self._fetch(env_id, spec.image, present, spec.refresh_image, report)
+        created: list[str] = []
         try:
+            report.begin("create")
             for i in range(spec.replicas):
-                self._run_one(env_id, node_id, spec, i)
+                report.check_cancelled()
+                created.append(self._create_one(env_id, node_id, spec, i))
+                report.update("create", f"{i + 1} of {spec.replicas}")
+            report.finish("create", f"{spec.replicas} on {env_name}")
+            report.begin("start")
+            for i, container_id in enumerate(created):
+                report.check_cancelled()
+                self._start_one(env_id, container_id)
+                report.update("start", f"{i + 1} of {spec.replicas}")
+            report.finish("start", f"{spec.replicas} running")
         except ProvisioningError:
             # don't leave half a node behind for the operator to find and delete
             for c in self._by_node().get(node_id, (0, "", []))[2]:
@@ -225,6 +310,130 @@ class PortainerProvider(Provisioner):
             raise
         _, env_name, containers = self._find(node_id)
         return self._node_info(node_id, env_name, containers, spec.replicas)
+
+    def _fetch(self, env_id: int, image: str, present: bool, refresh: bool, report: Reporter) -> None:
+        """The pull step: skipped when the machine has the image, unless a fresh copy is wanted."""
+        if present and not refresh:
+            report.skip("pull", "the machine already has it")
+            return
+        report.begin("pull")
+        try:
+            progress = self._pull(env_id, image, report)
+        except Cancelled:
+            raise
+        except ProvisioningError as exc:
+            if not present:
+                raise
+            # the copy on the machine still works; only the check for a newer one failed
+            report.note(str(exc))
+            report.finish("pull", "could not check for a newer copy, so the one on the machine is used")
+            return
+        report.finish("pull", progress.status or "pulled")
+
+    def update_node(self, node_id: str, image: str | None = None, report: Reporter | None = None) -> NodeInfo:
+        report = report or Reporter()
+        report.begin("check")
+        env_id, env_name, containers = self._find(node_id)
+        spec = self._spec_like(env_id, containers[0]["Id"])
+        spec.image = image or spec.image
+        machine = self._machine(env_id, env_name)
+        if not machine.ok:
+            raise ProvisioningError(f"{env_name} does not answer: {machine.error}")
+        before = (self._image(env_id, spec.image) or {}).get("Id")
+        report.finish("check", _describe(machine))
+        self._fetch(env_id, spec.image, before is not None, True, report)
+        if before and (self._image(env_id, spec.image) or {}).get("Id") == before \
+                and all(c.get("ImageID") == before for c in containers):
+            report.skip("replace", "the image has not changed, so the workers were left running")
+            return self._node_info(node_id, env_name, containers)
+        report.begin("replace")
+        for i, c in enumerate(containers):
+            report.check_cancelled()  # between containers, so a worker is never left removed
+            self._remove(env_id, c["Id"])
+            self._run_one(env_id, node_id, spec, self._index(c))
+            report.update("replace", f"{i + 1} of {len(containers)}")
+        report.finish("replace", f"{len(containers)} replaced")
+        _, env_name, containers = self._find(node_id)
+        return self._node_info(node_id, env_name, containers)
+
+    # ---- what the machines and containers look like ----
+
+    def _machine(self, env_id: int, name: str) -> Machine:
+        try:
+            info = self._docker(env_id, "GET", "/info")
+        except ProvisioningError as exc:
+            return Machine(name=name, ok=False, error=str(exc))
+        return Machine(
+            name=name, cpus=info.get("NCPU") or 0, memory_bytes=info.get("MemTotal") or 0,
+            arch=info.get("Architecture") or "", os=info.get("OperatingSystem") or "",
+            docker_version=info.get("ServerVersion") or "", containers_running=info.get("ContainersRunning") or 0,
+        )
+
+    def machines(self) -> list[Machine]:
+        environments = sorted(self._environments().items(), key=lambda e: e[1])
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return list(pool.map(lambda e: self._machine(*e), environments))
+
+    def containers(self) -> list[WorkerContainer]:
+        found = [
+            (env_id, env_name, node_id, c)
+            for node_id, (env_id, env_name, containers) in sorted(self._by_node().items())
+            for c in containers
+        ]
+
+        def describe(item: tuple[int, str, str, dict]) -> WorkerContainer:
+            env_id, env_name, node_id, c = item
+            out = WorkerContainer(
+                node_id=node_id, name=c["Names"][0].lstrip("/"), id=c.get("Id") or "", machine=env_name,
+                state=c.get("State") or "",
+                since=c.get("Status") or "", image=c.get("Image") or "",
+            )
+            if out.state == "running":
+                try:  # Docker samples twice, a second apart, to be able to give a CPU share
+                    stats = self._docker(env_id, "GET", f"/containers/{c['Id']}/stats", params={"stream": "false"})
+                    out.cpu_percent, out.memory_bytes, out.memory_limit = usage_from_stats(stats)
+                except ProvisioningError as exc:
+                    log.warning("no stats for %s: %s", out.name, exc)
+            return out
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            return list(pool.map(describe, found))
+
+    def image_state(self, image: str, target: str | None = None) -> ImageState | None:
+        environments = self._environments()
+        env_id = next((i for i, name in environments.items() if target in (name, str(i))), None)
+        if env_id is None:
+            return None
+        found = self._image(env_id, image)
+        state = ImageState(registry_login=bool(self._registry_auth(env_id, image)) if "/" in image else None)
+        if found:
+            state.present, state.size_bytes = True, found.get("Size") or 0
+            try:
+                state.created = datetime.fromisoformat(str(found.get("Created", "")).replace("Z", "+00:00")[:32])
+            except ValueError:
+                pass
+        return state
+
+    def logs(self, node_id: str, tail: int = 20) -> dict[str, str]:
+        env_id, _, containers = self._find(node_id)
+        out: dict[str, str] = {}
+        for c in containers:
+            try:
+                resp = self._client.get(
+                    f"/endpoints/{env_id}/docker/containers/{c['Id']}/logs",
+                    params={"stdout": "true", "stderr": "true", "tail": str(tail)},
+                )
+            except httpx.HTTPError:
+                continue
+            if resp.status_code < 400:
+                out[c["Names"][0].lstrip("/")] = demux_logs(resp.content).strip()
+        return out
+
+    def restart(self, node_id: str) -> int:
+        env_id, _, containers = self._find(node_id)
+        for c in containers:
+            self._docker(env_id, "POST", f"/containers/{c['Id']}/restart", timeout=60.0)
+        return len(containers)
 
     def list_nodes(self) -> list[NodeInfo]:
         return [self._node_info(nid, name, cs) for nid, (_, name, cs) in sorted(self._by_node().items())]

@@ -1,0 +1,96 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/fleet/_bits.html" as bits %}
+{% block title %}Fleet{% endblock %}
+{% block lead %}{{ fig.online }} worker{{ 's' if fig.online != 1 }} online{% if cards %} on {{ cards | length }} machine{{ 's' if cards | length != 1 }}{% endif %}, started through {{ source.name }} · {% if not queue.ok %}the queue does not answer{% elif fig.wanted and fig.online < fig.wanted %}{{ fig.wanted - fig.online }} not reporting in{% else %}everything reachable{% endif %}{% endblock %}
+{% block actions %}
+<a class="btn" href="{{ url_for('fleet.new_vendor') }}">Add a vendor</a>
+<a class="btn pri" href="{{ url_for('fleet.new_worker') }}">Add a worker</a>
+{% endblock %}
+{% block tabs %}
+<div class="figs">
+  <div class="fig"><b>{{ fig.online }}{% if fig.wanted %} <small>of {{ fig.wanted }}</small>{% endif %}</b><span>worker{{ 's' if fig.online != 1 }} reporting in</span></div>
+  <div class="fig"><b>{{ fig.runs }}</b><span>run{{ 's' if fig.runs != 1 }} in 24 hours</span></div>
+  <div class="fig"><b>{% if fig.good_pct is not none %}{{ fig.good_pct }}%{% else %}—{% endif %}</b><span>came back with prices</span></div>
+  <div class="fig"><b>{{ fig.avg_ms | duration }}</b><span>average run{% if fig.slowest_ms %}, slowest {{ fig.slowest_ms | duration }}{% endif %}</span></div>
+  <div class="fig"><b>{{ fig.waiting }}</b><span>waiting{% if fig.oldest_wait %}, the oldest for {{ (fig.oldest_wait | ago).replace(' ago', '') }}{% endif %}</span></div>
+</div>
+{{ ui.tabs(tabs, 'Views of the fleet') }}
+{% endblock %}
+
+{% block body %}
+{% for op in active %}{% set o = provision_summary(op) %}
+<div class="notice"><i class="dot idle"></i><div class="body"><b>{{ o.title }}</b><div class="lbl">{{ o.headline }}</div></div>
+  <a class="btn sm pri" href="{{ url_for('fleet.provision', op_id=o.id) }}">Follow it</a></div>
+{% endfor %}
+<div class="cols">
+  <div class="main">
+    {% include "panel/fleet/_live.html" %}
+
+    <section class="sec">
+      <div class="sec-head"><h2>Vendors</h2><a class="more" href="{{ url_for('fleet.vendors') }}">Vendor setup</a></div>
+      {% if vendors %}
+      <div class="scroll">
+        <table class="t">
+          <thead><tr><th scope="col">Vendor</th><th scope="col">Last 24 hours</th><th scope="col" class="r">Worked, 7 days</th>
+            <th scope="col" class="r">Average run</th><th scope="col" class="r">Products</th><th scope="col">Last prices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+          <tbody>
+            {% for r in vendors %}{% set v = r.vendor %}
+            {% set level = 'idle' if not v.enabled else ('crit' if r.week and not r.week_good else ('warn' if r.today_bad else 'ok')) %}
+            <tr>
+              <th scope="row"><span class="state"><i class="dot {{ level }}"></i><a href="{{ url_for('fleet.vendor', identifier=v.identifier) }}">{{ v.name or v.identifier }}</a></span>{% if not v.enabled %} <span class="lbl">paused</span>{% endif %}</th>
+              <td>{% if r.today %}<a href="{{ url_for('activity.timeline', vendor=v.identifier) }}"{% if r.today_bad %} class="crit"{% endif %}>{{ r.today }} run{{ 's' if r.today != 1 }}, {% if not r.today_bad %}all with prices{% elif r.blocked == r.today_bad %}{{ r.blocked }} blocked{% else %}{{ r.today_bad }} failed{% endif %}</a>{% else %}<span class="lbl">no runs</span>{% endif %}</td>
+              <td class="r">{% if r.week %}<span class="num">{{ (100 * r.week_good / r.week) | round | int }}%</span>{% else %}—{% endif %}</td>
+              <td class="r">{{ r.avg_ms | duration }}</td>
+              <td class="r">{{ r.products or '—' }}</td>
+              <td>{% if r.last_good %}{{ r.last_good | ago }}{% else %}<span class="lbl">never</span>{% endif %}</td>
+              <td class="r">{{ ui.post(url_for('fleet.toggle_vendor', identifier=v.identifier), 'Pause' if v.enabled else 'Turn on', 'btn sm') }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      {% call ui.empty('No vendors yet', 'A vendor is a shop to search: where its search page is and how to read the results.') %}
+      <a class="btn pri" href="{{ url_for('fleet.new_vendor') }}">Add a vendor</a>{% endcall %}
+      {% endif %}
+    </section>
+  </div>
+
+  <aside class="rail">
+    <section class="sec">
+      <div class="sec-head"><h2>Queue</h2></div>
+      <dl class="kv">
+        <dt>Redis</dt><dd>{% if queue.ok %}<span class="state"><i class="dot ok"></i>Answers in {{ '%.0f' % queue.ping_ms if queue.ping_ms >= 1 else 'under 1' }} ms</span>{% else %}<span class="state"><i class="dot crit"></i>Does not answer</span><div class="lbl">{{ queue.error }}</div>{% endif %}</dd>
+        <dt>Waiting</dt><dd><a href="{{ url_for('activity.timeline') }}">{{ queue.waiting }} run{{ 's' if queue.waiting != 1 }}</a>{% if fig.oldest_wait %}, the oldest for {{ (fig.oldest_wait | ago).replace(' ago', '') }}{% endif %}</dd>
+        <dt>Being run</dt><dd><a href="{{ url_for('activity.timeline', show='running') }}">{{ queue.running }} run{{ 's' if queue.running != 1 }}</a></dd>
+        <dt>Gave up</dt><dd>{% if queue.gave_up %}<a class="crit" href="{{ url_for('activity.timeline', show='gave-up') }}">{{ queue.gave_up }} run{{ 's' if queue.gave_up != 1 }} set aside</a>{% else %}None{% endif %}</dd>
+        <dt>Stream</dt><dd class="mono">{{ queue.stream }}, group {{ queue.group }}</dd>
+      </dl>
+    </section>
+    {{ bits.source(source) }}
+    <section class="sec">
+      <div class="sec-head"><h2>Storage</h2><a class="more" href="{{ url_for('fleet.storage') }}">Backups</a></div>
+      <dl class="kv">
+        <dt>Database</dt><dd>{{ 'SQLite' if storage.dialect == 'sqlite' else storage.dialect | capitalize }}{% if storage.size is not none %}, <b class="num">{{ storage.size | size }}</b>{% endif %}</dd>
+        <dt>Price points</dt><dd><b class="num">{{ '{:,}'.format(storage.points) }}</b> kept for good</dd>
+        <dt>Run records</dt><dd><b class="num">{{ '{:,}'.format(storage.runs) }}</b>{% if storage.retention_days %}, pruned after {{ storage.retention_days }} days{% else %}, kept until you prune them{% endif %}</dd>
+        {% if storage.can_backup %}<dt>Last backup</dt><dd>{% if storage.last_backup %}{{ ui.when(storage.last_backup) }}{% else %}Never{% endif %}</dd>{% endif %}
+      </dl>
+      {% if storage.can_backup %}<div class="actions" style="margin-top:12px">{{ ui.post(url_for('fleet.backup'), 'Back up now', 'btn sm') }}</div>{% endif %}
+    </section>
+    {% if ops %}
+    <section class="sec">
+      <div class="sec-head"><h2>Recent changes</h2></div>
+      {% for op in ops %}{% set o = provision_summary(op) %}
+      <a class="line" href="{{ url_for('fleet.provision', op_id=o.id) }}">
+        <i class="dot {{ o.level }}"></i>
+        <div class="grow"><b>{{ o.title }}</b><div class="lbl">{{ o.headline }}</div></div>
+        <span class="lbl">{{ o.at | ago }}</span>
+      </a>
+      {% endfor %}
+    </section>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

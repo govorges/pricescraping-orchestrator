@@ -1,0 +1,170 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% import "panel/activity/_run.html" as run_ui %}
+{% block title %}Activity{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('panel.static', filename='activity.css') }}">{% endblock %}
+{% block lead %}{{ runs_24h }} run{{ 's' if runs_24h != 1 }} in the last 24 hours · {{ q.pending }} running · {{ q.waiting }} queued · {% set n = shell_status().attention %}{% if n %}<a href="{{ url_for('activity.review') }}">{{ n }} to review</a>{% else %}nothing to review{% endif %}{% endblock %}
+{% block actions %}
+<a class="btn" href="{{ url_for('activity.schedules') }}#new">New schedule</a>
+{{ ui.post(url_for('panel.run_all'), 'Run everything now', 'btn pri', confirm='Start a run for every schedule that is switched on?') }}
+{% endblock %}
+{% block tabs %}{{ ui.tabs(activity_tabs('timeline'), 'Views of activity') }}{% endblock %}
+
+{% block body %}
+{% set number = page.number if page else 1 %}
+<div class="cols" id="activity-view">
+  <div class="main">
+    {% if f.narrowed %}
+    <div class="pills" aria-label="Filters">
+      <span class="lbl">Only runs</span>
+      {% if f.product %}<a class="pill on" href="{{ f.url(product='') }}" title="Show every product">of {{ pname(f.product) }} <span aria-hidden="true">×</span><span class="sr">, remove this filter</span></a>{% endif %}
+      {% if f.vendor %}<a class="pill on" href="{{ f.url(vendor='') }}" title="Show every vendor">at {{ vname(f.vendor) }} <span aria-hidden="true">×</span><span class="sr">, remove this filter</span></a>{% endif %}
+      {% if f.node %}<a class="pill on" href="{{ f.url(node='') }}" title="Show every worker">on {{ f.node }} <span aria-hidden="true">×</span><span class="sr">, remove this filter</span></a>{% endif %}
+    </div>
+    {% endif %}
+
+    {% if next %}
+    <section class="sec">
+      <div class="sec-head"><h2>Up next</h2><a class="more" href="{{ url_for('activity.schedules', product=f.product or none) }}">Schedules</a></div>
+      {% for s in next %}
+      <div class="line">
+        <span class="num lead" title="{{ s.cron }} (UTC)">{{ (s.at | until).replace('in ', '') }}</span>
+        <div class="grow"><a href="{{ s.target_url }}"><b>{{ s.what }}</b></a> <span class="lbl">{{ s.where }}{% if s.scope %} · {{ s.scope }}{% endif %} · {{ s.words }}</span></div>
+        {{ ui.post(s.run_url, 'Run now', 'btn sm') }}
+      </div>
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if now or f.show == 'running' %}
+    <section class="sec">
+      <div class="sec-head"><h2>Now</h2><span class="lbl">{{ now | selectattr('running') | list | length }} running · {{ now | rejectattr('running') | list | length }} waiting</span>
+        {% if now | rejectattr('running') | list %}<div class="tools">{{ ui.post(url_for('activity.clear_queue'), 'Clear the queue', 'btn sm danger', confirm='Cancel every run that is still waiting? Runs a worker has already started will finish.') }}</div>{% endif %}
+      </div>
+      {% set open_shown = now[:300 if f.show == 'running' else 8] %}
+      {% for r in open_shown %}
+      <div class="line">
+        {% if r.running %}<span class="num lead" title="Running for this long">{{ (r.job.created_at | ago).replace(' ago', '') }}</span>{% else %}<span class="lbl lead">queued</span>{% endif %}
+        <div class="grow"><a href="{{ f.url(run=r.job.job_id) }}#picked"><b>{{ pname(r.job.query_object_id) }}</b></a>
+          <span class="lbl">at <a href="{{ url_for('fleet.vendor', identifier=r.job.vendor_id) }}">{{ vname(r.job.vendor_id) }}</a> ·
+          {% if r.worker and r.worker.node %}on <a href="{{ url_for('fleet.index') }}#node-{{ r.worker.node }}">{{ r.worker.node }}</a>{% elif r.running %}a worker has it{% else %}waiting for a free worker since {{ ui.when(r.job.created_at) }}{% endif %}</span></div>
+        {{ ui.post(url_for('activity.run_cancel', job_id=r.job.job_id), 'Cancel', 'btn sm', confirm='Cancel this run and take it off the queue?') }}
+      </div>
+      {% else %}
+      {{ ui.empty('Nothing is running', 'Runs appear here from the moment they are queued until a worker reports back.') }}
+      {% endfor %}
+      {% if now | length > open_shown | length %}
+      <p class="lbl" style="margin-top:12px">{{ now | length - open_shown | length }} more {{ 'is' if now | length - open_shown | length == 1 else 'are' }} waiting behind these.{% if f.show != 'running' %} <a href="{{ f.url(show='running') }}">Show all {{ now | length }}</a>{% endif %}</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if f.show == 'gave-up' and number == 1 %}
+    <section class="sec">
+      <div class="sec-head"><h2>Set aside by the queue</h2><span class="lbl">every attempt failed; retrying starts a run afresh</span>
+        {% if gave_up %}<div class="tools">
+          {{ ui.post(url_for('panel.act_view'), 'Retry all', 'btn sm pri', fields={'key': 'dead', 'action': 'retry'}) }}
+          {{ ui.post(url_for('panel.act_view'), 'Discard all', 'btn sm danger', fields={'key': 'dead', 'action': 'discard'}, confirm="Discard every run the queue gave up on? They can't be retried afterwards.") }}
+        </div>{% endif %}
+      </div>
+      {% for d in gave_up %}
+      <div class="look" data-key="{{ d.key }}">
+        <i class="dot crit"></i>
+        <div class="body">
+          <b>{% if d.product_id %}{{ pname(d.product_id) }}{% if d.vendor_id %} at {{ vname(d.vendor_id) }}{% endif %}{% else %}A run that could not be read{% endif %}</b>
+          <div class="lbl">{{ d.reason }}{% if d.job %} · <a href="{{ url_for('activity.run', job_id=d.job.job_id) }}">The run</a>{% else %} · no record of this run is stored, so it can only be discarded{% endif %}</div>
+        </div>
+        <div class="acts">
+          {{ ui.post(url_for('panel.act_view'), 'Discard', 'btn sm', fields={'key': d.key, 'action': 'discard'}, confirm="Discard this run? It can't be retried afterwards.") }}
+          {% if d.job %}{{ ui.post(url_for('panel.act_view'), 'Retry', 'btn sm pri', fields={'key': d.key, 'action': 'retry'}) }}{% endif %}
+        </div>
+      </div>
+      {% else %}
+      {{ ui.empty('The queue has set nothing aside', 'A run lands here when every attempt at it failed. It can then be retried or discarded.') }}
+      {% endfor %}
+    </section>
+    {% endif %}
+
+    {% if page %}
+    <section class="sec">
+      <div class="sec-head"><h2>{{ 'Gave up earlier' if f.show == 'gave-up' else 'Earlier' }}</h2>
+        <div class="tools pills" aria-label="Show">
+          {% for value, label in shows %}<a class="pill{{ ' on' if f.show == value }}" href="{{ f.url(show=value) }}"{% if f.show == value %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+        </div>
+      </div>
+      {% if runs %}
+      <div id="runs" hx-target="#activity-view" hx-select="#activity-view > *" hx-swap="innerHTML show:none" hx-push-url="true">
+        {% for r in runs %}
+        {% set url = f.url(page=number if number > 1 else none, run=r.id) ~ '#picked' %}
+        <a class="arow{{ ' sel' if picked and picked.job.job_id == r.id }}" href="{{ url }}" hx-get="{{ url }}"{% if picked and picked.job.job_id == r.id %} aria-current="true"{% endif %}>
+          <span class="lbl c-at">{{ ui.when(r.at) }}</span>
+          <span class="c-state">{{ ui.state(r.level, r.status) }}</span>
+          <span class="cut c-what"><b>{{ pname(r.job.query_object_id) }}</b> <span class="lbl">at {{ vname(r.job.vendor_id) }}</span></span>
+          <span class="lbl cut c-node">{{ r.job.node_id or '' }}</span>
+          <span class="cut c-result">{{ r.result }}{% if r.excluded %} <span class="lbl">· left out of the trend</span>{% endif %}</span>
+          <span class="c-flag">{% if r.anomalies %}<span class="ct" title="{{ r.anomalies }} to review">{{ r.anomalies }}</span>{% endif %}</span>
+          <span class="lbl end c-took">{{ r.job.duration_ms | duration if r.job.duration_ms is not none }}</span>
+        </a>
+        {% endfor %}
+      </div>
+      {% macro page_url(n) %}{{ f.url(page=n if n > 1 else none) }}{% endmacro %}
+      <div style="margin-top:14px">{{ ui.pager(page.number, page.pages, page.total, page_url, 'run') }}</div>
+      {% elif f.show == 'gave-up' and not f.narrowed %}
+      <p class="lbl">{{ 'No other run was given up on.' if gave_up else 'No run was ever given up on.' }}</p>
+      {% elif f.show or f.narrowed %}
+      {% call ui.empty('No runs match', 'Nothing that is over fits these filters.') %}<a class="btn" href="{{ url_for('activity.timeline') }}">Show all runs</a>{% endcall %}
+      {% else %}
+      {% call ui.empty('Nothing has run yet', 'Finished runs are listed here, newest first.') %}
+      <a class="btn" href="{{ url_for('activity.schedules') }}#new">New schedule</a>{{ ui.post(url_for('panel.run_all'), 'Run everything now', 'btn pri') }}
+      {% endcall %}
+      {% endif %}
+    </section>
+    {% endif %}
+  </div>
+
+  <aside class="rail follow" id="rail">
+    {% if picked %}
+    <section class="sec">
+      <div class="sec-head"><h2><span id="picked"></span>{{ pname(picked.job.query_object_id) }} at {{ vname(picked.job.vendor_id) }}</h2>
+        <span class="lbl">Run {{ ui.when(picked.view.at) }} · {{ ui.state(picked.view.level, picked.view.status) }}</span></div>
+      <div class="stack">
+        {{ run_ui.facts(picked) }}
+        {% if picked.view.failed and picked.job.error_message %}<pre class="log">{{ picked.job.error_type or 'Error' }}: {{ picked.job.error_message }}</pre>{% endif %}
+        {% if picked.items %}<div>{{ ui.look(picked.items) }}</div>{% endif %}
+        <div class="actions">
+          {{ run_ui.buttons(picked) }}
+          <a class="btn" href="{{ url_for('activity.run', job_id=picked.job.job_id) }}">Open the full run</a>
+        </div>
+      </div>
+    </section>
+    <p class="lbl"><a href="{{ f.url(page=number if number > 1 else none) }}">Show the queue instead</a></p>
+    {% else %}
+    <section class="sec">
+      <div class="sec-head"><h2>Queue</h2><a class="more" href="{{ url_for('fleet.index') }}">Fleet</a></div>
+      {% if q.error %}
+      <p><span class="state"><i class="dot crit"></i>The queue cannot be reached</span></p><p class="lbl">Nothing can run until it is back.</p>
+      {% else %}
+      <dl class="kv">
+        <dt>Waiting</dt><dd class="num">{{ q.waiting }}</dd>
+        <dt>Running</dt><dd class="num">{{ q.pending }}</dd>
+        <dt>Workers online</dt><dd><span class="num">{{ q.consumers }}</span>{% for node, ws in online | groupby('node') %}{% if node %}{{ ' · ' if loop.first else ', ' }}<a href="{{ url_for('fleet.index') }}#node-{{ node }}">{{ node }}</a>{% endif %}{% endfor %}</dd>
+        <dt>Gave up</dt><dd>{% if q.deadletter %}<a href="{{ f.url(show='gave-up') }}"><b class="num">{{ q.deadletter }}</b> to retry or discard</a>{% else %}<span class="num">0</span>{% endif %}</dd>
+      </dl>
+      {% endif %}
+    </section>
+    <section class="sec">
+      <div class="sec-head"><h2>Last 24 hours</h2></div>
+      {% for d in day %}
+      <div class="line">
+        <div class="grow"><a href="{{ url_for('fleet.vendor', identifier=d.vendor_id) }}"><b>{{ vname(d.vendor_id) }}</b></a>
+        <div class="lbl"><a href="{{ url_for('activity.timeline', vendor=d.vendor_id) }}">{{ d.done }} done</a>{% if d.failed %} · <a class="crit" href="{{ url_for('activity.timeline', vendor=d.vendor_id, show='failed') }}">{{ d.failed }} failed</a>{% endif %}{% if d.other %} · {{ d.other }} open or canceled{% endif %}</div></div>
+      </div>
+      {% else %}
+      <p class="lbl">No run was started in the last 24 hours.</p>
+      {% endfor %}
+    </section>
+    <p class="lbl">Pick a run to see what it found.</p>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}
