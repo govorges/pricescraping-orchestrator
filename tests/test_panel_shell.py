@@ -26,7 +26,7 @@ NOW = datetime.now(timezone.utc)
 PAGES = [
     "/", "/prices", "/prices/new", "/prices/listings", "/prices/cost-per-frame", "/prices/categories/new",
     "/activity", "/activity/review", "/activity/schedules", "/activity/rules", "/review",
-    "/fleet", "/fleet/live", "/fleet/vendors", "/fleet/vendors/new", "/fleet/storage", "/fleet/workers/new",
+    "/fleet", "/fleet/vendors", "/fleet/vendors/new", "/fleet/storage", "/fleet/workers/new",
 ]
 
 
@@ -71,10 +71,9 @@ def test_every_page_opens_with_data_and_sits_in_the_same_frame(shop, path):
         _obs(db, "gpu-x", "a", 24 * 9, 1000)
         _obs(db, "gpu-x", "a", 1, 900)
     html = _html(shop, path)
-    if path != "/fleet/live":  # a fragment
-        for section in ("Today", "Prices", "Activity", "Fleet"):
-            assert f">{section}" in html
-        assert "Jump to a product, vendor or page" in html
+    for section in ("Today", "Prices", "Activity", "Fleet"):
+        assert f">{section}" in html
+    assert "Jump to a product, vendor or page" in html
 
 
 def test_a_page_that_does_not_exist_says_so_inside_the_frame(shop):

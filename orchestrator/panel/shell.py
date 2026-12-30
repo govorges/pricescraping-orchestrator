@@ -6,6 +6,8 @@ A page module imports from here and from the shared read models (``attention``, 
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 from flask import Blueprint, current_app, g, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import func, select
 
@@ -86,8 +88,24 @@ def status() -> dict:
     return g.shell_status
 
 
+def asked_by_page() -> bool:
+    """Whether a page asked for this piece of itself (htmx), rather than a person opening its address."""
+    return request.headers.get("HX-Request") == "true"
+
+
+def _local(path: str) -> bool:
+    return path.startswith("/") and not path.startswith("//") and "\\" not in path
+
+
 def here() -> str:
-    """The page being shown, as a path a form can ask to come back to."""
+    """The page being shown, as a path a form can ask to come back to. A piece that a page fetches
+    for itself answers with that page's address, never its own: a form inside it would otherwise
+    send the person to the bare piece."""
+    if asked_by_page():
+        shown = urlsplit(request.headers.get("HX-Current-URL", ""))
+        path = shown.path + (f"?{shown.query}" if shown.query else "")
+        if _local(path):
+            return path
     return request.full_path.rstrip("?")
 
 
@@ -103,7 +121,7 @@ def render(template: str, *, section: str, **context):
 def local_next() -> str | None:
     """Where a form asked to go back to, if that is a path on this site."""
     target = request.form.get("next") or request.args.get("next") or ""
-    return target if target.startswith("/") and not target.startswith("//") and "\\" not in target else None
+    return target if _local(target) else None
 
 
 def back(fallback: str):

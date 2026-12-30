@@ -42,6 +42,11 @@ def _html(client, url: str, **kw) -> str:
     return r.get_data(as_text=True)
 
 
+def _part(client, url: str, page: str = "/fleet") -> str:
+    """A piece of ``page``, asked for the way the page asks for it."""
+    return _html(client, url, headers={"HX-Request": "true", "HX-Current-URL": f"http://localhost{page}"})
+
+
 def _post(client, url: str, data: dict | None = None) -> str:
     r = client.post(url, data=data or {}, follow_redirects=True)
     assert r.status_code == 200, (url, r.status_code)
@@ -80,12 +85,12 @@ def test_overview_shows_each_machine_and_what_its_workers_are_doing(client, sett
     _add(settings, name="rack", replicas=2)
     page = _html(client, "/fleet")
     assert "rack" in page and "0 <small>of 2</small>" in page  # drawn at once, from the database and the queue
-    live = _html(client, "/fleet/live")
+    live = _part(client, "/fleet/live")
     assert "n1" in live and "n2" in live and "4 cores, aarch64" in live and "8.0 GB" in live
     assert live.count("Running, not reporting in") == 2
 
     fake_redis.set(f"{settings.job_stream}.online:id1", "rack")  # a worker names itself after its container
-    live = _html(client, "/fleet/live")
+    live = _part(client, "/fleet/live")
     assert live.count("Running, not reporting in") == 1 and "1 of 2 online" in live
     assert "700 MB" not in live or "of 1.0 GB" in live  # memory use is shown against the worker's limit
 
@@ -95,13 +100,13 @@ def test_overview_still_opens_when_the_provider_does_not_answer(client, settings
     server.offline = {7, 8}
     fleet.forget_live()
     assert "rack" in _html(client, "/fleet")
-    live = _html(client, "/fleet/live")
+    live = _part(client, "/fleet/live")
     assert "rack" in live and "4 cores" not in live
 
 
 def test_workers_this_panel_did_not_start_are_listed_apart(client, settings, server, fake_redis):
     fake_redis.set(f"{settings.job_stream}.online:laptop-1", "laptop")
-    live = _html(client, "/fleet/live")
+    live = _part(client, "/fleet/live")
     assert "laptop" in live and "not started from here" in live
 
 
@@ -146,7 +151,7 @@ def test_adding_a_worker_from_the_form_can_be_followed_to_its_end(client, settin
     page = _html(client, f"/fleet/provision/{op_id}")
     assert "Started, but not heard from" in page and "Pull the image" in page and "rack" in page
     assert "connected to redis" in page  # what the workers themselves printed
-    assert "hx-trigger" not in _html(client, f"/fleet/provision/{op_id}/progress")  # it has ended: no more asking
+    assert "hx-trigger" not in _part(client, f"/fleet/provision/{op_id}/progress", f"/fleet/provision/{op_id}")  # it has ended: no more asking
     assert len(server.containers[8]) == 2 and server.pulls == [(8, "reg.test:5000/w:2")]
     assert "Add 2 workers" in _html(client, "/fleet")  # and it is in Fleet's recent changes
 
@@ -154,7 +159,7 @@ def test_adding_a_worker_from_the_form_can_be_followed_to_its_end(client, settin
 def test_a_running_operation_keeps_asking_and_can_be_stopped(client, settings, server):
     with session_scope() as db:
         op_id = operations.start(db, settings, "add", NodeSpec(image="w:1", name="rack", target="n1"), in_thread=False).id
-    progress = _html(client, f"/fleet/provision/{op_id}/progress")
+    progress = _part(client, f"/fleet/provision/{op_id}/progress", f"/fleet/provision/{op_id}")
     assert "hx-trigger" in progress and "Starting" in progress
     assert "Follow it" in _html(client, "/fleet")
     again = client.post("/fleet/workers/new", data={"target": "n1", "image": "w:1", "name": "rack"}, follow_redirects=True)
@@ -251,7 +256,32 @@ def test_workers_already_on_a_machine_are_listed_without_asking(client, settings
         db.delete(db.get(Node, "rack"))
     fleet.forget_live()
     assert "rack" not in _html(client, "/fleet")
-    live = _html(client, "/fleet/live")
+    live = _part(client, "/fleet/live")
     assert "rack" in live and live.count("Running, not reporting in") == 2
     with session_scope() as db:
         assert db.get(Node, "rack").replicas_desired == 2
+
+
+def test_a_button_in_the_refreshed_part_of_fleet_comes_back_to_fleet(client, settings, server):
+    """Seen on a real deployment: "Check again" sits in the part of Fleet that the page fetches for
+    itself, and it sent the person to that bare part instead of back to the page."""
+    live = _part(client, "/fleet/live")
+    assert "Check again" in live and 'name="next" value="/fleet"' in live
+    assert 'value="/fleet/live' not in live
+
+    # from a page with a question in its address, the question is kept
+    headers = {"HX-Request": "true", "HX-Current-URL": "http://cm4-n1:8000/fleet?x=1"}
+    assert 'name="next" value="/fleet?x=1"' in _html(client, "/fleet/live", headers=headers)
+    # an address that is not a path on this site is not passed on
+    headers["HX-Current-URL"] = "http://cm4-n1:8000//elsewhere.test/x"
+    assert "elsewhere.test" not in _html(client, "/fleet/live", headers=headers)
+
+
+def test_a_part_of_a_page_opened_by_itself_goes_to_its_page(client, settings, server):
+    r = client.get("/fleet/live")
+    assert r.status_code == 302 and r.headers["Location"] == "/fleet"
+
+    with session_scope() as db:
+        op_id = operations.start(db, settings, "add", NodeSpec(image="w:1", name="rack", target="n1"), in_thread=False).id
+    r = client.get(f"/fleet/provision/{op_id}/progress")
+    assert r.status_code == 302 and r.headers["Location"] == f"/fleet/provision/{op_id}"
