@@ -4,6 +4,7 @@ trial call, where they show on Fleet, Today and a run's page, and their problems
 from __future__ import annotations
 
 import copy
+import json
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -158,6 +159,17 @@ def test_a_refused_setup_comes_back_as_typed_and_nothing_is_saved(shop, change, 
     assert "That setup is not usable" in page and says in page
     assert 'value="https://typed.test/scope"' in page  # what was typed, not what is stored
     assert _config() == before
+
+
+def test_pasted_json_keeps_the_half_it_leaves_out(client, fake_redis, ebay):
+    with session_scope() as db:
+        db.add(Vendor(identifier="usa_ebay", name="eBay US", config=SCRAPE))
+    assert "eBay US is saved" in _post(client, "/fleet/vendors/usa_ebay", {"name": "eBay US", "enabled": "on", "config_json": json.dumps(EBAY)})
+    saved = _config()
+    assert saved["mode"] == "api" and saved["api"] == EBAY["api"] and saved["selectors"] == SCRAPE["selectors"]
+    assert "eBay US is saved" in _post(client, "/fleet/vendors/usa_ebay", {"name": "eBay US", "enabled": "on", "config_json": json.dumps(SCRAPE)})
+    saved = _config()
+    assert "mode" not in saved and saved["api"] == EBAY["api"]
 
 
 def test_refused_json_comes_back_in_its_box(shop):

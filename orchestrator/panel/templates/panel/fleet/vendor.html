@@ -253,7 +253,7 @@
       <summary>Paste the whole setup as JSON instead</summary>
       <label class="fld" style="margin-top:8px">Setup as JSON
         <textarea class="mono" name="config_json" style="min-height:200px" spellcheck="false" placeholder="Leave empty to use the form above">{{ pasted }}</textarea>
-        <span class="hint">If this box has anything in it, it replaces everything above.{% if vendor %} The current setup is shown below for copying.{% endif %}</span></label>
+        <span class="hint">If this box has anything in it, it is used instead of the form above. A half it leaves out, the search-page setup or the API setup, stays as it is.{% if vendor %} The current setup is shown below for copying.{% endif %}</span></label>
       {% if vendor %}<pre class="log" style="margin-top:8px">{{ vendor.config | tojson(indent=2) }}</pre>{% endif %}
     </details>
 

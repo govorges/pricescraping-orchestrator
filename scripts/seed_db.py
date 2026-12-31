@@ -15,6 +15,7 @@ from pathlib import Path
 
 from orchestrator.db import session_scope
 from orchestrator.models import Category, QueryObject, Schedule, Vendor
+from orchestrator.pull import config as setup
 from orchestrator.schemas import QueryObject as QuerySchema
 from orchestrator.schemas import VendorConfig
 
@@ -25,7 +26,10 @@ def main() -> None:
 
     with session_scope() as db:
         for identifier, config in (data.get("vendors") or {}).items():
-            VendorConfig.model_validate({"identifier": identifier, **config})
+            if "mode" in config:  # says how it is searched: by workers, or by asking its API
+                setup.check(identifier, config)
+            else:
+                VendorConfig.model_validate({"identifier": identifier, **config})
             v = db.get(Vendor, identifier) or Vendor(identifier=identifier)
             v.config = config
             v.name = config.get("metadata", {}).get("name", identifier)

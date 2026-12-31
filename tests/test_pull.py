@@ -33,7 +33,8 @@ from orchestrator.pull.read import amount, get_path
 from orchestrator.runs import cancel_run, enqueue_run, has_open_run, purge_runs, reconcile_runs
 from orchestrator.schemas import QueryObject as QuerySnapshot
 
-EBAY = json.loads((Path(__file__).parent / "fixtures" / "ebay_api_vendor.json").read_text(encoding="utf-8"))
+# the setup the README hands out, so what is documented is what is tested
+EBAY = json.loads((Path(__file__).parent.parent / "config" / "ebay_api.example.json").read_text(encoding="utf-8"))
 ENV = {"VENDOR_EBAY_CLIENT_ID": "the-id", "VENDOR_EBAY_CLIENT_SECRET": "the-secret"}
 TOKEN_URL, SEARCH_URL = EBAY["api"]["auth"]["token_url"], EBAY["api"]["request"]["url"]
 

@@ -178,14 +178,19 @@ def config_from_form(form, stored: dict | None = None) -> dict:
 
     The form holds both halves of a setup. The half for the way the vendor is searched is
     always taken from the form. The other half is taken from the form if it was filled in,
-    and otherwise kept as ``stored`` has it, so a setup never loses the way back."""
+    and otherwise kept as ``stored`` has it, so a setup never loses the way back. The same
+    goes for JSON: a half it does not mention stays."""
+    stored = stored or {}
     raw = _text(form, "config_json")
     if raw:
         config = json.loads(raw)
         if not isinstance(config, dict):
             raise ValueError("the JSON must be an object")
+        if not any(k in config for k in setup.SCRAPE_KEYS):
+            config.update({k: stored[k] for k in setup.SCRAPE_KEYS if k in stored})
+        if "api" not in config and "api" in stored:
+            config["api"] = stored["api"]
         return config
-    stored = stored or {}
     mode = "api" if form.get("mode") == "api" else "scrape"
     meta = {k: v for k in ("name", "homepage", "color") if (v := _text(form, k))}
     config: dict = {"metadata": meta}
