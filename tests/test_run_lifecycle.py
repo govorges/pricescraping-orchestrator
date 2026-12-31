@@ -299,7 +299,7 @@ def test_autoscale_never_removes_a_node_it_could_not_bring_back(settings, catalo
 def test_live_scheduler_registers_and_drops_schedules(settings, catalog):
     sched = scheduler.start_scheduler(settings)
     try:
-        assert {j.id for j in sched.get_jobs()} == {"reconcile", "schedule:1", "catschedule:1"}
+        assert {j.id for j in sched.get_jobs()} == {"reconcile", "api-runs", "schedule:1", "catschedule:1"}
         with session_scope() as db:
             db.get(Schedule, 1).enabled = False
         scheduler.reload_jobs()

@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     portainer_environments: str = ""  # comma-separated names or ids; blank = all it can see
     portainer_verify_tls: bool = True
 
+    # ---- Vendors asked through their API ----
+    # how often runs of API vendors waiting in the database are picked up and carried out
+    api_poll_interval_s: int = Field(default=3, ge=1)
+    api_timeout_s: float = Field(default=15, gt=0)  # per request
+
     # ---- SaladCloud ----
     salad_base_url: str = "https://api.salad.com/api/public"
     salad_api_key: str = ""

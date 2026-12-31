@@ -35,7 +35,9 @@ class Vendor(Base):
 
     identifier: Mapped[str] = mapped_column(String(128), primary_key=True)
     name: Mapped[str] = mapped_column(String(256), default="")
-    # full frogscraper-compatible vendor block: metadata/url/selectors/... minus the identifier
+    # The vendor's whole setup, minus the identifier. "mode" says how it is searched: by a
+    # worker reading its search page (the frogscraper-compatible block: metadata/url/selectors/...)
+    # or by the orchestrator asking its API (the "api" block; see orchestrator.pull.config).
     config: Mapped[dict] = mapped_column(JSON, default=dict)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
@@ -51,9 +53,21 @@ class Vendor(Base):
         back_populates="vendor", cascade="all, delete-orphan"
     )
 
+    @property
+    def mode(self) -> str:
+        """``scrape``: a worker reads its search page. ``api``: the orchestrator asks its API."""
+        mode = (self.config or {}).get("mode")
+        return mode if mode in ("scrape", "api") else "scrape"
+
+    @property
+    def pulled(self) -> bool:
+        """Whether the orchestrator asks this vendor itself, with no worker involved."""
+        return self.mode == "api"
+
     def snapshot(self) -> dict:
-        """The ``vendor`` block for a job payload."""
-        return {"identifier": self.identifier, **(self.config or {})}
+        """The ``vendor`` block for a worker's job payload: the scraping half of the setup."""
+        config = {k: v for k, v in (self.config or {}).items() if k not in ("mode", "api")}
+        return {"identifier": self.identifier, **config}
 
 
 class Category(Base):
@@ -223,6 +237,14 @@ class Job(Base):
     # worker.node field -- None for jobs that never got a result (queued/dead).
     node_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    # Who carries the run out. "worker": it is a message on the queue and a worker reports
+    # the result. "api": the orchestrator asks the vendor's API itself (orchestrator.pull.runner);
+    # such a run waits in this table, never on the queue, and has no msg_id and no node.
+    source: Mapped[str] = mapped_column(String(16), default="worker", server_default="worker", index=True)
+    # requests an "api" run made of the vendor, retries included; None for a worker's run
+    api_calls: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # the options an "api" run was started with; a worker's run carries them in its message
+    options: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     attempt: Mapped[int] = mapped_column(Integer, default=1)
     scheduled_by: Mapped[str] = mapped_column(String(256), default="")
     msg_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -238,6 +260,20 @@ class Job(Base):
     dropped_listings: Mapped[list[DroppedListing]] = relationship(
         back_populates="job", cascade="all, delete-orphan"
     )
+
+
+class ApiUsage(Base):
+    """Requests the orchestrator made of a vendor's API on one day, counted against the
+    vendor's daily limit. ``day`` is a date in the limit's own time zone."""
+
+    __tablename__ = "api_usage"
+
+    vendor_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    # set when the vendor itself said the limit was reached, whatever our count says
+    spent: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
 class PriceObservation(Base):

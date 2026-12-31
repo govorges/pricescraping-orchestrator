@@ -6,6 +6,7 @@ disagree about what "cancel" means.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -17,6 +18,8 @@ from orchestrator.bands import band_for
 from orchestrator.jobs import build_job
 from orchestrator.logging import get_logger
 from orchestrator.models import CategorySchedule, Job, QueryObject, Schedule, Vendor
+from orchestrator.pull import config as pull_setup
+from orchestrator.pull import usage as pull_usage
 from orchestrator.settings import Settings, get_settings
 from orchestrator.timeutil import as_utc
 
@@ -41,7 +44,28 @@ def enqueue_run(
     category_schedule_id: int | None = None,
     settings: Settings | None = None,
 ) -> Job:
-    """Build a job, record its row and put it on the queue. The caller commits."""
+    """Start a run and record its row. The caller commits.
+
+    A scraping vendor's run is a job put on the queue for a worker. An API vendor's run is
+    only the row: it waits there until the orchestrator carries it out itself
+    (:mod:`orchestrator.pull.runner`), and has no queue message."""
+    if vendor.pulled:
+        job = Job(
+            job_id=str(uuid.uuid4()),
+            schedule_id=schedule_id,
+            category_schedule_id=category_schedule_id,
+            vendor_id=vendor.identifier,
+            query_object_id=query.id,
+            status="queued",
+            source="api",
+            options={k: v for k, v in (options or {}).items() if v is not None} or None,
+            attempt=1,
+            scheduled_by=scheduled_by,
+            created_at=datetime.now(timezone.utc),
+        )
+        db.add(job)
+        db.flush()
+        return job
     payload = build_job(
         vendor, query, options=options or {}, scheduled_by=scheduled_by,
         band=band_for(db, query, vendor.identifier),
@@ -62,6 +86,18 @@ def enqueue_run(
     db.flush()
     job.msg_id = queue.enqueue(payload, settings=settings or get_settings())
     return job
+
+
+def out_of_calls(db: Session, vendor: Vendor) -> bool:
+    """Whether an API vendor's calls for today are used up, so a run would only fail. Always
+    False for a scraping vendor, and for a setup too broken to tell (its run will say why)."""
+    if not vendor.pulled:
+        return False
+    try:
+        limits = pull_setup.parse(vendor.identifier, vendor.config).api.limits
+    except ValueError:
+        return False
+    return pull_usage.of(db, vendor.identifier, limits).spent
 
 
 def has_open_run(db: Session, vendor_id: str, query_object_id: str) -> bool:
@@ -95,6 +131,11 @@ def rerun(db: Session, job: Job, *, scheduled_by: str, settings: Settings | None
 
 def cancel_run(db: Session, job: Job, *, settings: Settings | None = None) -> int:
     """Take an open run off the queue and mark it canceled. Returns messages removed."""
+    if job.source == "api":
+        # never on the queue: the runner skips a canceled run, and drops the result of one
+        # canceled while it was being asked for
+        job.status = "canceled"
+        return 0
     settings = settings or get_settings()
     removed = queue.delete_message(job.msg_id, settings=settings) if job.msg_id else 0
     if not removed:
@@ -115,7 +156,8 @@ def purge_runs(db: Session, *, settings: Settings | None = None) -> tuple[int, i
     removed = queue.purge_queue(settings=settings)
     canceled = 0
     for job in db.scalars(select(Job).where(Job.status.in_(OPEN_STATUSES))).all():
-        if job.job_id not in in_progress:
+        asking = job.source == "api" and job.status == "running"
+        if job.job_id not in in_progress and not asking:
             job.status = "canceled"
             canceled += 1
     return removed, canceled
@@ -147,7 +189,8 @@ def reconcile_runs(db: Session, *, settings: Settings | None = None) -> list[Job
     cutoff = datetime.now(timezone.utc) - LOST_AFTER
     died: list[Job] = []
     db.expire_all()
-    for job in db.scalars(select(Job).where(Job.status.in_(OPEN_STATUSES))).all():
+    # API runs are never on the queue, so their absence from it means nothing
+    for job in db.scalars(select(Job).where(Job.status.in_(OPEN_STATUSES), Job.source != "api")).all():
         entry = live.get(job.job_id)
         if entry is not None:
             job.status = "running" if entry["consumer"] else "queued"

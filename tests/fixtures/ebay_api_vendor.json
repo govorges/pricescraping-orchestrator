@@ -1,0 +1,45 @@
+{
+  "metadata": {"name": "eBay US", "homepage": "https://www.ebay.com"},
+  "mode": "api",
+  "api": {
+    "auth": {
+      "kind": "client_credentials",
+      "token_url": "https://api.ebay.com/identity/v1/oauth2/token",
+      "scope": "https://api.ebay.com/oauth/api_scope",
+      "client_id_env": "VENDOR_EBAY_CLIENT_ID",
+      "client_secret_env": "VENDOR_EBAY_CLIENT_SECRET"
+    },
+    "request": {
+      "url": "https://api.ebay.com/buy/browse/v1/item_summary/search",
+      "headers": {"X-EBAY-C-MARKETPLACE-ID": "EBAY_US"},
+      "params": {
+        "q": "{{query}}",
+        "limit": "{{page_size}}",
+        "offset": "{{offset}}",
+        "filter": [
+          "buyingOptions:{FIXED_PRICE}",
+          "price:[{{price_min|0}}..{{price_max}}],priceCurrency:USD",
+          "itemLocationCountry:US"
+        ]
+      },
+      "page_size": 200,
+      "max_calls": 1,
+      "max_offset": 9800
+    },
+    "response": {
+      "items": "itemSummaries",
+      "total": "total",
+      "fields": [
+        {"name": "title", "path": "title", "type": "text", "required": true},
+        {"name": "link", "path": "itemWebUrl", "type": "link", "required": true},
+        {"name": "image", "path": "image.imageUrl", "type": "image"},
+        {"name": "price", "path": "price.value", "type": "price", "required": true},
+        {"name": "shipping", "path": "shippingOptions.0.shippingCost.value", "type": "additive_price"},
+        {"name": "condition", "path": "condition", "type": "text", "ignore_filter": true},
+        {"name": "listing_format", "path": "buyingOptions", "type": "text", "ignore_filter": true,
+         "map": {"AUCTION": "auction", "FIXED_PRICE": "buy_now"}}
+      ]
+    },
+    "limits": {"per_day": 5000, "timezone": "America/Los_Angeles", "min_gap_ms": 250}
+  }
+}

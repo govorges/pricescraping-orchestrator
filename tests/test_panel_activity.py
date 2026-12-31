@@ -440,13 +440,13 @@ def test_editing_running_and_deleting_schedules(client, catalog):
 def test_schedule_changes_reach_the_running_scheduler(client, catalog, settings):
     sched = scheduler.start_scheduler(settings)
     try:
-        assert {j.id for j in sched.get_jobs()} == {"reconcile", "schedule:1", "catschedule:1"}
+        assert {j.id for j in sched.get_jobs()} == {"reconcile", "api-runs", "schedule:1", "catschedule:1"}
         client.post("/activity/schedules/product/1/update", data={"enabled": "0"})
         assert "schedule:1" not in {j.id for j in sched.get_jobs()}
         client.post("/activity/schedules", data={"kind": "product", "query_object_id": "q3", "vendor_id": "ebay",
                                                  "cron": "0 * * * *", "enabled": "on"})
         client.post("/activity/schedules/category/1/delete")
-        assert {j.id for j in sched.get_jobs()} == {"reconcile", "schedule:2"}
+        assert {j.id for j in sched.get_jobs()} == {"reconcile", "api-runs", "schedule:2"}
     finally:
         scheduler.shutdown()
 
