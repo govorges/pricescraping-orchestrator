@@ -28,7 +28,7 @@
   <div class="main">
     {% if d.obs and not d.view.failed %}
     <div class="figs">
-      <div class="fig"><b>{{ d.obs.listings_found }}</b><span>found on the page</span></div>
+      <div class="fig"><b>{{ d.obs.listings_found }}</b><span>{{ "in the API's answer" if d.view.pulled else 'found on the page' }}</span></div>
       <div class="fig"><b>{{ d.obs.listings_kept }}</b><span>kept{% if lists.compared and lists.kept %} · {{ lists.new }} new{% endif %}</span></div>
       <div class="fig"><b>{{ lists.dropped | length }}</b><span>left out</span></div>
       <div class="fig"><b>{{ d.obs.price_median | money }}</b><span>median price{% if d.obs.price_low is not none %} · lowest {{ d.obs.price_low | money }}{% endif %}</span></div>
@@ -40,7 +40,7 @@
       <div class="sec-head"><h2>{{ 'What went wrong' if d.view.failed else 'A problem on the way' }}</h2></div>
       <p>{% if d.view.failed %}{{ d.view.result }}. {% if job.status == 'dead' %}The queue gave up on this run; running it again starts afresh.{% else %}Nothing usable came back.{% endif %}{% else %}The run finished, but part of the result may be missing.{% endif %}</p>
       {% if job.error_type or job.error_message %}
-      <details style="margin-top:10px"><summary>What the worker reported</summary>
+      <details style="margin-top:10px"><summary>{{ 'What was recorded' if d.view.pulled else 'What the worker reported' }}</summary>
         <pre class="log">{{ job.error_type or 'Error' }}{% if job.error_message %}: {{ job.error_message }}{% endif %}</pre>
       </details>
       {% endif %}
@@ -114,7 +114,7 @@
     {% if lists.dropped or not d.view.failed %}
     <section class="sec">
       <div class="sec-head"><h2>Listings it left out</h2>
-        <span class="lbl">{% if lists.dropped %}{% for why, n in lists.drop_groups[:4] %}{{ n }} {{ why }}{{ ' · ' if not loop.last }}{% endfor %}{% else %}found on the page, but not kept{% endif %}</span>
+        <span class="lbl">{% if lists.dropped %}{% for why, n in lists.drop_groups[:4] %}{{ n }} {{ why }}{{ ' · ' if not loop.last }}{% endfor %}{% else %}{{ 'in the answer' if d.view.pulled else 'found on the page' }}, but not kept{% endif %}</span>
         <a class="more" href="{{ url_for('prices.product_settings', qid=job.query_object_id) }}">Its filters</a></div>
       {% if lists.dropped %}
       <div class="scroll"><table class="t">

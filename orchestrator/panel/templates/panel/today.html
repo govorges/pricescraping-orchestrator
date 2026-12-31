@@ -73,6 +73,17 @@
       <p class="lbl">No workers were started from here{% if elsewhere %}; {{ elsewhere }} started elsewhere {{ 'is' if elsewhere == 1 else 'are' }} online{% endif %}. <a href="{{ url_for('fleet.new_worker') }}">Add a worker</a></p>
       {% endfor %}
     </section>
+    {% if apis %}
+    <section class="sec">
+      <div class="sec-head"><h2>Vendor APIs</h2><a class="more" href="{{ url_for('fleet.vendors') }}">Vendor setup</a></div>
+      {% for a in apis %}
+      <a class="line" href="{{ url_for('fleet.vendor', identifier=a.vendor.identifier) }}">
+        <i class="dot {{ a.level if a.vendor.enabled else 'idle' }}"></i><b class="grow">{{ a.vendor.name or a.vendor.identifier }}</b>
+        <span class="lbl">{{ a.short if a.vendor.enabled else 'paused' }}</span>
+      </a>
+      {% endfor %}
+    </section>
+    {% endif %}
   </aside>
 </div>
 {% endblock %}

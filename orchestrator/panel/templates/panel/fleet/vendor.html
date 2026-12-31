@@ -3,7 +3,7 @@
 {% set meta = config.get('metadata') or {} %}{% set url = config.get('url') or {} %}{% set paging = url.get('pagination') or {} %}
 {% block title %}{{ (vendor.name or vendor.identifier) if vendor else 'Add a vendor' }}{% endblock %}
 {% block crumbs %}{{ ui.crumbs([('Fleet', url_for('fleet.index')), ('Vendor setup', url_for('fleet.vendors')), ((vendor.name or vendor.identifier) if vendor else 'Add a vendor', none)]) }}{% endblock %}
-{% block lead %}{% if vendor %}{{ 'On' if vendor.enabled else 'Paused: its schedules are skipped' }} · id <span class="mono">{{ vendor.identifier }}</span>{% else %}Where the shop's search page is, and how to read a page of results.{% endif %}{% endblock %}
+{% block lead %}{% if vendor %}{{ 'On' if vendor.enabled else 'Paused: its schedules are skipped' }} · {{ 'asked by the orchestrator, through its API' if mode == 'api' else 'searched by workers, on its search page' }} · id <span class="mono">{{ vendor.identifier }}</span>{% else %}A shop to search: by reading its search page, or by asking its API.{% endif %}{% endblock %}
 {% block actions %}
 {% if vendor %}
 <a class="btn" href="{{ url_for('activity.timeline', vendor=vendor.identifier) }}">Its runs</a>
@@ -22,18 +22,44 @@
 </tr>
 {% endmacro %}
 
+{% macro var_state(name) -%}
+{% if not name %}The name of a variable, not the value itself.{% elif env_set(name) %}<span class="state"><i class="dot ok"></i>{{ name }} is set</span>{% else %}<span class="state"><i class="dot crit"></i>{{ name }} is not set</span>{% endif %}
+{%- endmacro %}
+
+{% macro pair_row(kind, i, r, name_hint, value_hint) %}
+<tr>
+  <td><input type="hidden" name="{{ kind }}" value="{{ i }}"><input class="in mono" name="{{ kind }}_name_{{ i }}" value="{{ r.name }}" placeholder="{{ name_hint }}" aria-label="Name" spellcheck="false"></td>
+  <td><input class="in mono" name="{{ kind }}_value_{{ i }}" value="{{ r.value }}" placeholder="{{ value_hint }}" aria-label="Value" spellcheck="false"></td>
+  <td><button type="button" class="btn sm" data-remove-row aria-label="Remove this row">Remove</button></td>
+</tr>
+{% endmacro %}
+
+{% macro api_field_row(i, f) %}
+<tr>
+  <td><input type="hidden" name="afield" value="{{ i }}"><input class="in" name="afield_name_{{ i }}" value="{{ f.name }}" placeholder="title" aria-label="Field name"></td>
+  <td><input class="in mono" name="afield_path_{{ i }}" value="{{ f.path }}" placeholder="price.value" aria-label="Path inside a listing" spellcheck="false"></td>
+  <td><select class="in" name="afield_type_{{ i }}" aria-label="How it is read">{% for value, label in field_types %}<option value="{{ value }}"{% if value == f.type %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></td>
+  <td><input class="in mono" name="afield_map_{{ i }}" value="{{ f.map }}" placeholder="AUCTION=auction" aria-label="Words to replace" spellcheck="false"></td>
+  <td><label class="check"><input type="checkbox" name="afield_required_{{ i }}"{% if f.required %} checked{% endif %}><span class="sr">Required</span></label></td>
+  <td><label class="check"><input type="checkbox" name="afield_ignore_{{ i }}"{% if f.ignore %} checked{% endif %}><span class="sr">Left out of phrase matching</span></label></td>
+  <td><button type="button" class="btn sm" data-remove-row aria-label="Remove this field">Remove</button></td>
+</tr>
+{% endmacro %}
+
 {% block body %}
 <div class="cols">
-  <form class="main form" method="post" action="{{ url_for('fleet.update_vendor', identifier=vendor.identifier) if vendor else url_for('fleet.create_vendor') }}" style="max-width:none">
-    {% if items %}<div>{{ ui.look(items, boxed=True) }}</div>{% endif %}
+  <div class="main">
+  {# Outside the form: a problem's buttons are forms of their own, and a form inside a form ends the outer one. #}
+  {% if items %}<div>{{ ui.look(items, boxed=True) }}</div>{% endif %}
+  <form class="form" method="post" action="{{ url_for('fleet.update_vendor', identifier=vendor.identifier) if vendor else url_for('fleet.create_vendor') }}" style="max-width:none">
     <fieldset>
       <legend>The shop</legend>
       <div class="pair">
         {% if not vendor %}
-        <label class="fld">Id<input name="identifier" required pattern="[a-z0-9_]+" placeholder="usa_ebay" autocomplete="off">
+        <label class="fld">Id<input name="identifier" value="{{ request.form.get('identifier', '') }}" required pattern="[a-z0-9_]+" placeholder="usa_ebay" autocomplete="off">
           <span class="hint">Lower-case letters, digits and underscores. It cannot be changed later.</span></label>
         {% endif %}
-        <label class="fld">Name<input name="name" value="{{ vendor.name if vendor else '' }}" placeholder="eBay US"></label>
+        <label class="fld">Name<input name="name" value="{{ request.form.get('name') or (vendor.name if vendor else '') }}" placeholder="eBay US"></label>
         <label class="fld">Homepage<input name="homepage" value="{{ meta.get('homepage', '') }}" placeholder="https://www.ebay.com"></label>
         <label class="fld">Brand colour<input name="color" value="{{ meta.get('color', '') }}" placeholder="#e53238"></label>
       </div>
@@ -41,9 +67,20 @@
     </fieldset>
 
     <fieldset>
+      <legend>How it is searched</legend>
+      <div class="modes" role="radiogroup" aria-label="How it is searched">
+        <label class="mode"><input type="radio" name="mode" value="scrape"{{ ' checked' if mode != 'api' }}>
+          <span><b>Read its search page</b><span class="lbl">A worker opens the page in a browser and reads the listings off it. Works for any shop; can be blocked.</span></span></label>
+        <label class="mode"><input type="radio" name="mode" value="api"{{ ' checked' if mode == 'api' }}>
+          <span><b>Ask its API</b><span class="lbl">The orchestrator sends the shop's API a request and reads the answer. No worker, no browser; needs a key and has a daily limit.</span></span></label>
+      </div>
+      <p class="lbl">Both setups are kept. Switching only changes which one is used.</p>
+    </fieldset>
+
+    <fieldset class="only-scrape">
       <legend>Where to search</legend>
       <label class="fld">Search address, up to the search words
-        <input class="mono" name="url_start" value="{{ url.get('start', '') }}" required placeholder="https://www.ebay.com/sch/i.html?_nkw=" spellcheck="false">
+        <input class="mono" name="url_start" value="{{ url.get('start', '') }}" placeholder="https://www.ebay.com/sch/i.html?_nkw=" spellcheck="false">
         <span class="hint">The product's search words are put right after this.</span></label>
       <label class="fld">Rest of the address
         <input class="mono" name="url_end" value="{{ url.get('end', '') }}" placeholder="&_sop=15" spellcheck="false">
@@ -59,10 +96,10 @@
         <span class="hint">For shops that need a cookie or a consent page before searching.</span></label>
     </fieldset>
 
-    <fieldset>
+    <fieldset class="only-scrape">
       <legend>How to read a page of results</legend>
       <label class="fld">One listing
-        <input class="mono" name="listings" value="{{ (config.get('selectors') or {}).get('listings', '') }}" required placeholder="ul.srp-results li.s-item" spellcheck="false">
+        <input class="mono" name="listings" value="{{ (config.get('selectors') or {}).get('listings', '') }}" placeholder="ul.srp-results li.s-item" spellcheck="false">
         <span class="hint">A CSS selector that matches each listing on the page once.</span></label>
       <div>
         <div class="scroll">
@@ -78,7 +115,6 @@
         <div class="row" style="margin-top:10px"><button type="button" class="btn sm" data-add-row="#field-row" data-into="#fields tbody">Add a field</button>
           <span class="lbl">A listing with no price is always left out.</span></div>
       </div>
-      <label class="fld">Text to remove from every field<textarea name="strip_phrases" placeholder="one per line">{{ (config.get('strip_phrases') or []) | join('\n') }}</textarea></label>
       <div class="pair">
         <label class="fld">Text that means "blocked"<textarea name="challenge_markers" placeholder="one per line">{{ (config.get('challenge_markers') or []) | join('\n') }}</textarea>
           <span class="hint">Seen on the page, the run is retried and then reported as blocked.</span></label>
@@ -87,12 +123,138 @@
       </div>
     </fieldset>
 
-    <details>
+
+    <fieldset class="only-api">
+      <legend>Where to ask</legend>
+      <label class="fld">Search address
+        <input class="mono" name="api_url" value="{{ api.request.get('url', '') }}" placeholder="https://api.ebay.com/buy/browse/v1/item_summary/search" spellcheck="false">
+        <span class="hint">The API's search address, without the question mark and what follows it. It must start with https://.</span></label>
+      <div>
+        <div class="lbl" style="margin-bottom:4px">Parameters</div>
+        <div class="scroll">
+          <table class="t" id="params">
+            <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col"><span class="sr">Remove</span></th></tr></thead>
+            <tbody>{% for r in api.params %}{{ pair_row('param', loop.index0, r, 'q', '{{query}}') }}{% endfor %}</tbody>
+          </table>
+        </div>
+        <template id="param-row">{{ pair_row('param', '__n__', {'name': '', 'value': ''}, 'q', '{{query}}') }}</template>
+        <div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-add-row="#param-row" data-into="#params tbody">Add a parameter</button></div>
+        <p class="hint" style="margin-top:8px">A value can carry these, each replaced when a product is searched:
+          {% for name, what in placeholders.items() %}<code>{{ '{{' ~ name ~ '}}' }}</code> {{ what }}{{ '; ' if not loop.last else '.' }}{% endfor %}</p>
+        <p class="hint">A row whose placeholder has no value is left out, so a product with no upper price sends no price filter. <code>{{ '{{price_min|0}}' }}</code> sends 0 when there is none.
+          Rows with the same name are sent as one value, joined with commas: one row per part of a filter.</p>
+      </div>
+      <div>
+        <div class="lbl" style="margin-bottom:4px">Headers</div>
+        <div class="scroll">
+          <table class="t" id="headers">
+            <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col"><span class="sr">Remove</span></th></tr></thead>
+            <tbody>{% for r in api.headers %}{{ pair_row('header', loop.index0, r, 'X-EBAY-C-MARKETPLACE-ID', 'EBAY_US') }}{% endfor %}</tbody>
+          </table>
+        </div>
+        <template id="header-row">{{ pair_row('header', '__n__', {'name': '', 'value': ''}, 'X-EBAY-C-MARKETPLACE-ID', 'EBAY_US') }}</template>
+        <div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-add-row="#header-row" data-into="#headers tbody">Add a header</button>
+          <span class="lbl">Sent with every request. The sign-in below adds its own.</span></div>
+      </div>
+      <div class="pair">
+        <label class="fld">Listings per call<input type="number" name="api_page_size" min="1" value="{{ api.request.get('page_size', 50) }}">
+          <span class="hint">The most the API returns at once; what <code>{{ '{{page_size}}' }}</code> becomes.</span></label>
+        <label class="fld">Calls per run<input type="number" name="api_max_calls" min="1" value="{{ api.request.get('max_calls', 1) }}">
+          <span class="hint">More than one only helps if a parameter carries <code>{{ '{{offset}}' }}</code> or <code>{{ '{{page}}' }}</code>. A schedule's "pages" overrides it.</span></label>
+        <label class="fld">Deepest start<input type="number" name="api_max_offset" min="0" value="{{ api.request.get('max_offset', '') if api.request.get('max_offset') is not none else '' }}" placeholder="no limit">
+          <span class="hint">The highest <code>{{ '{{offset}}' }}</code> the API accepts.</span></label>
+      </div>
+    </fieldset>
+
+    <fieldset class="only-api">
+      <legend>Signing in</legend>
+      {% set kind = api.auth.get('kind', 'none') %}
+      <label class="fld" style="max-width:340px">How
+        <select name="api_auth">{% for value, label in sign_ins %}<option value="{{ value }}"{% if value == kind %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <div class="pair when-token">
+        <label class="fld">Token address<input class="mono" name="api_token_url" value="{{ api.auth.get('token_url', '') }}" placeholder="https://api.ebay.com/identity/v1/oauth2/token" spellcheck="false">
+          <span class="hint">Where the ID and secret are traded for a token.</span></label>
+        <label class="fld">Scope<input class="mono" name="api_scope" value="{{ api.auth.get('scope', '') }}" placeholder="https://api.ebay.com/oauth/api_scope" spellcheck="false">
+          <span class="hint">What the token is asked for. Leave empty if the API has none.</span></label>
+      </div>
+      <div class="pair when-token">
+        <label class="fld">Variable holding the ID<input class="mono" name="api_client_id_env" value="{{ api.auth.get('client_id_env', '') }}" placeholder="VENDOR_EBAY_CLIENT_ID" spellcheck="false" autocomplete="off">
+          <span class="hint">{{ var_state(api.auth.get('client_id_env')) }}</span></label>
+        <label class="fld">Variable holding the secret<input class="mono" name="api_client_secret_env" value="{{ api.auth.get('client_secret_env', '') }}" placeholder="VENDOR_EBAY_CLIENT_SECRET" spellcheck="false" autocomplete="off">
+          <span class="hint">{{ var_state(api.auth.get('client_secret_env')) }}</span></label>
+      </div>
+      <div class="pair when-key">
+        <label class="fld">Header<input class="mono" name="api_header" value="{{ api.auth.get('header', '') }}" placeholder="X-Api-Key" spellcheck="false"></label>
+        <label class="fld">Text before the key<input class="mono" name="api_prefix" value="{{ api.auth.get('prefix', '') }}" placeholder="none" spellcheck="false">
+          <span class="hint">Such as "Bearer " with its space. Usually empty.</span></label>
+        <label class="fld">Variable holding the key<input class="mono" name="api_key_env" value="{{ api.auth.get('key_env', '') }}" placeholder="VENDOR_SHOP_KEY" spellcheck="false" autocomplete="off">
+          <span class="hint">{{ var_state(api.auth.get('key_env')) }}</span></label>
+      </div>
+      <p class="lbl when-signed">A key is never typed here. Give the name of a variable of the orchestrator that holds it; the name must start with <span class="mono">VENDOR_</span>. After setting a variable, restart the orchestrator.</p>
+    </fieldset>
+
+    <fieldset class="only-api">
+      <legend>How to read the answer</legend>
+      <div class="pair">
+        <label class="fld">Where the listings are<input class="mono" name="api_items" value="{{ api.response.get('items', '') }}" placeholder="itemSummaries" spellcheck="false">
+          <span class="hint">The path to the list of listings in the answer.</span></label>
+        <label class="fld">Where the count is<input class="mono" name="api_total" value="{{ api.response.get('total') or '' }}" placeholder="total" spellcheck="false">
+          <span class="hint">How many match in all, if the answer says. With it, an answer with no list and a count of 0 means "nothing found" and not "the answer changed".</span></label>
+      </div>
+      <div>
+        <div class="scroll">
+          <table class="t" id="afields">
+            <thead><tr><th scope="col">Field</th><th scope="col">Path, inside a listing</th><th scope="col">Read as</th><th scope="col" title="Words of the API to replace with others, as THEIRS=ours, separated by commas">Replace</th>
+              <th scope="col" title="A listing without it is left out">Required</th><th scope="col" title="Its text is not searched for the product's phrases">Not matched</th><th scope="col"><span class="sr">Remove</span></th></tr></thead>
+            <tbody>{% for f in api.fields %}{{ api_field_row(loop.index0, f) }}{% endfor %}</tbody>
+          </table>
+        </div>
+        <template id="afield-row">{{ api_field_row('__n__', {'name': '', 'path': '', 'type': 'text', 'required': false, 'ignore': false, 'map': ''}) }}</template>
+        <div class="row" style="margin-top:8px"><button type="button" class="btn sm" data-add-row="#afield-row" data-into="#afields tbody">Add a field</button>
+          <span class="lbl">A listing with no price is always left out.</span></div>
+        <p class="hint" style="margin-top:8px">A path walks into one listing with dots: names for keys, numbers for places in a list, as in <code>shippingOptions.0.shippingCost.value</code>.
+          A field named <code>listing_format</code> that reads <code>auction</code> or <code>buy_now</code> tells auctions from fixed prices; "Replace" turns the API's own words into those.</p>
+      </div>
+    </fieldset>
+
+    <fieldset class="only-api">
+      <legend>Limits</legend>
+      <div class="pair">
+        <label class="fld">Calls per day<input type="number" name="api_per_day" min="1" value="{{ api.limits.get('per_day') or '' }}" placeholder="no limit">
+          <span class="hint">Once this many are made, runs stop asking until the next day.</span></label>
+        <label class="fld">The day turns over in<input class="mono" name="api_timezone" value="{{ api.limits.get('timezone', '') }}" placeholder="UTC" spellcheck="false">
+          <span class="hint">The time zone the API counts its day in, such as America/Los_Angeles.</span></label>
+        <label class="fld">Pause between calls, ms<input type="number" name="api_min_gap_ms" min="0" value="{{ api.limits.get('min_gap_ms') or '' }}" placeholder="0"></label>
+      </div>
+    </fieldset>
+
+    <fieldset class="only-api">
+      <legend>Try it</legend>
+      <div class="pair">
+        <label class="fld">Search words<input name="try_words" placeholder="rtx 3080" autocomplete="off"></label>
+        <label class="fld">Price from<input type="number" name="try_min" min="0" step="any" placeholder="none"></label>
+        <label class="fld">Price to<input type="number" name="try_max" min="0" step="any" placeholder="none"></label>
+      </div>
+      {% if vendor %}<input type="hidden" name="vendor_id" value="{{ vendor.identifier }}">{% endif %}
+      <div class="row"><button class="btn" type="submit" formaction="{{ url_for('fleet.try_vendor') }}" formnovalidate
+          hx-post="{{ url_for('fleet.try_vendor') }}" hx-target="#try-out" hx-swap="innerHTML" hx-indicator="#try-wait" hx-disabled-elt="this">Ask once</button>
+        <span class="lbl htmx-indicator" id="try-wait">Asking…</span>
+        <span class="lbl">Uses what is on this form, saved or not. Costs one call. Nothing is stored.</span></div>
+      <div id="try-out" aria-live="polite"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Clean-up</legend>
+      <label class="fld">Text to remove from every field<textarea name="strip_phrases" placeholder="one per line">{{ (config.get('strip_phrases') or []) | join('\n') }}</textarea></label>
+    </fieldset>
+
+    {% set pasted = request.form.get('config_json', '') %}
+    <details{{ ' open' if pasted.strip() }}>
       <summary>Paste the whole setup as JSON instead</summary>
       <label class="fld" style="margin-top:8px">Setup as JSON
-        <textarea class="mono" name="config_json" style="min-height:200px" spellcheck="false" placeholder="Leave empty to use the form above"></textarea>
+        <textarea class="mono" name="config_json" style="min-height:200px" spellcheck="false" placeholder="Leave empty to use the form above">{{ pasted }}</textarea>
         <span class="hint">If this box has anything in it, it replaces everything above.{% if vendor %} The current setup is shown below for copying.{% endif %}</span></label>
-      {% if vendor %}<pre class="log" style="margin-top:8px">{{ config | tojson(indent=2) }}</pre>{% endif %}
+      {% if vendor %}<pre class="log" style="margin-top:8px">{{ vendor.config | tojson(indent=2) }}</pre>{% endif %}
     </details>
 
     <div class="foot">
@@ -100,9 +262,24 @@
       <a class="btn" href="{{ url_for('fleet.vendors') }}">Cancel</a>
     </div>
   </form>
+  </div>
 
   {% if vendor %}
   <aside class="rail">
+    {% if pulled %}
+    <section class="sec">
+      <div class="sec-head"><h2>Its API</h2></div>
+      {% if pulled.problem %}<p class="crit">{{ pulled.problem }}</p>{% else %}
+      <dl class="kv">
+        <dt>Asked at</dt><dd class="mono">{{ pulled.host }}</dd>
+        <dt>Calls today</dt><dd><b class="num">{{ '{:,}'.format(pulled.calls) }}</b>{% if pulled.per_day %} of {{ '{:,}'.format(pulled.per_day) }}{% endif %}{% if pulled.spent %} · <span class="crit">none left</span>{% endif %}
+          {% if pulled.per_day %}<div class="bar{{ ' warn' if pulled.spent }}" style="margin-top:4px"><i style="width:{{ [100, (100 * pulled.calls / pulled.per_day) | round | int] | min }}%"></i></div>{% endif %}</dd>
+        {% if pulled.per_day %}<dt>Starts over</dt><dd>{{ pulled.resets_at | until }}</dd>{% endif %}
+        <dt>Key</dt><dd>{% if pulled.signs_in == 'none' %}Not needed{% elif pulled.missing %}<span class="state"><i class="dot crit"></i>Not set</span><div class="lbl" style="overflow-wrap:anywhere">{{ pulled.missing | join(', ') }}</div>{% else %}<span class="state"><i class="dot ok"></i>Set</span>{% endif %}</dd>
+        {% if pulled.waiting %}<dt>Waiting</dt><dd>{{ pulled.waiting }} run{{ 's' if pulled.waiting != 1 }}</dd>{% endif %}
+      </dl>{% endif %}
+    </section>
+    {% endif %}
     <section class="sec">
       <div class="sec-head"><h2>How it is doing</h2></div>
       {% if health and health.week %}
@@ -115,7 +292,7 @@
       {% else %}<p class="lbl">No runs in the last 7 days.</p>{% endif %}
       {% if errors %}
       <div style="margin-top:14px"><div class="lbl">What went wrong, last 7 days</div>
-        {% for kind, n, last in errors %}<div class="line"><span class="grow">{{ 'Blocked by the shop' if kind == 'ChallengePage' else (kind or 'Unknown') }}</span><span class="lbl">{{ n }} run{{ 's' if n != 1 }} · last {{ last | ago }}</span></div>{% endfor %}
+        {% for kind, n, last in errors %}<div class="line"><span class="grow">{{ 'Blocked by the shop' if kind == 'ChallengePage' else error_words(kind)[1] }}</span><span class="lbl">{{ n }} run{{ 's' if n != 1 }} · last {{ last | ago }}</span></div>{% endfor %}
       </div>
       {% endif %}
     </section>

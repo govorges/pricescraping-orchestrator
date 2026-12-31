@@ -63,6 +63,7 @@ def _row(db: Session, vendor_id: str, limits: ApiLimits, now: datetime | None) -
     if row is None:
         row = ApiUsage(vendor_id=vendor_id, day=day, calls=0, spent=False)
         db.add(row)
+        db.flush()  # so a second look in the same session finds it, and does not make another
     return row
 
 

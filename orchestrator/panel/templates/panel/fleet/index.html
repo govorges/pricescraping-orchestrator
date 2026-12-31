@@ -32,13 +32,14 @@
       {% if vendors %}
       <div class="scroll">
         <table class="t">
-          <thead><tr><th scope="col">Vendor</th><th scope="col">Last 24 hours</th><th scope="col" class="r">Worked, 7 days</th>
+          <thead><tr><th scope="col">Vendor</th><th scope="col">Searched by</th><th scope="col">Last 24 hours</th><th scope="col" class="r">Worked, 7 days</th>
             <th scope="col" class="r">Average run</th><th scope="col" class="r">Products</th><th scope="col">Last prices</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
           <tbody>
             {% for r in vendors %}{% set v = r.vendor %}
             {% set level = 'idle' if not v.enabled else ('crit' if r.week and not r.week_good else ('warn' if r.today_bad else 'ok')) %}
             <tr>
               <th scope="row"><span class="state"><i class="dot {{ level }}"></i><a href="{{ url_for('fleet.vendor', identifier=v.identifier) }}">{{ v.name or v.identifier }}</a></span>{% if not v.enabled %} <span class="lbl">paused</span>{% endif %}</th>
+              <td>{% if r.api %}The orchestrator{% if r.api.problem %} <span class="crit">· setup cannot be used</span>{% elif r.api.missing %} <span class="crit">· key not set</span>{% elif r.api.spent %} <span class="crit">· no calls left today</span>{% endif %}{% else %}Workers{% endif %}</td>
               <td>{% if r.today %}<a href="{{ url_for('activity.timeline', vendor=v.identifier) }}"{% if r.today_bad %} class="crit"{% endif %}>{{ r.today }} run{{ 's' if r.today != 1 }}, {% if not r.today_bad %}all with prices{% elif r.blocked == r.today_bad %}{{ r.blocked }} blocked{% else %}{{ r.today_bad }} failed{% endif %}</a>{% else %}<span class="lbl">no runs</span>{% endif %}</td>
               <td class="r">{% if r.week %}<span class="num">{{ (100 * r.week_good / r.week) | round | int }}%</span>{% else %}—{% endif %}</td>
               <td class="r">{{ r.avg_ms | duration }}</td>
@@ -69,6 +70,19 @@
       </dl>
     </section>
     {{ bits.source(source) }}
+    {% set asked = vendors | selectattr('api') | list %}
+    {% if asked %}
+    <section class="sec">
+      <div class="sec-head"><h2>Vendor APIs</h2><a class="more" href="{{ url_for('fleet.vendors') }}">Vendor setup</a></div>
+      <p class="lbl" style="margin-bottom:8px">Vendors the orchestrator asks itself, one run after another. No worker takes part.</p>
+      {% for r in asked %}{% set a = r.api %}
+      <a class="line" href="{{ url_for('fleet.vendor', identifier=r.vendor.identifier) }}"><i class="dot {{ 'idle' if not r.vendor.enabled else a.level }}"></i>
+        <div class="grow"><b>{{ r.vendor.name or r.vendor.identifier }}</b>
+          <div class="lbl">{{ a.words }}</div>
+          {% if a.per_day and not a.problem %}<div class="bar{{ ' warn' if a.spent }}" style="margin-top:4px"><i style="width:{{ [100, (100 * a.calls / a.per_day) | round | int] | min }}%"></i></div>{% endif %}</div></a>
+      {% endfor %}
+    </section>
+    {% endif %}
     <section class="sec">
       <div class="sec-head"><h2>Storage</h2><a class="more" href="{{ url_for('fleet.storage') }}">Backups</a></div>
       <dl class="kv">

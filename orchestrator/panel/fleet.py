@@ -18,7 +18,7 @@ from sqlalchemy import distinct, func, select
 
 from orchestrator import dbadmin, get_db
 from orchestrator.models import Job, ListingPricePoint, Node, ProvisionOp, Vendor
-from orchestrator.panel import fmt, workers
+from orchestrator.panel import fmt, pulled, workers
 from orchestrator.panel.shell import asked_by_page, back, queue_stats, render, settings
 from orchestrator.provisioning import ProvisioningError, operations
 from orchestrator.provisioning.base import Machine, WorkerContainer
@@ -253,7 +253,7 @@ def figures(db, q: dict, cards: list[MachineCard]) -> dict:
         "good_pct": round(100 * sum(done.get(s, 0) for s in GOOD) / total) if total else None,
         "avg_ms": avg, "slowest_ms": slowest,
         "waiting": q["waiting"],
-        "oldest_wait": db.scalar(select(func.min(Job.created_at)).where(Job.status == "queued")) if q["waiting"] else None,
+        "oldest_wait": db.scalar(select(func.min(Job.created_at)).where(Job.status == "queued", Job.source != "api")) if q["waiting"] else None,
     }
 
 
@@ -292,6 +292,11 @@ def vendor_rows(db) -> list[dict]:
     ):
         if vendor in rows:
             rows[vendor]["products"] = n
+    # how each is searched: None for a vendor workers scrape, its API's standing for one the
+    # orchestrator asks itself
+    asked = pulled.all_facts(db, [r["vendor"] for r in rows.values()])
+    for identifier, r in rows.items():
+        r["api"] = asked.get(identifier)
     return list(rows.values())
 
 
