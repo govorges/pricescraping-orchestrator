@@ -1,14 +1,15 @@
-"""CRUD for panel-managed vendor configs (frogscraper-compatible blocks)."""
+"""CRUD for panel-managed vendor configs: frogscraper-compatible blocks for a shop whose
+search page workers read, an ``api`` block for one the orchestrator asks itself."""
 
 from __future__ import annotations
 
 from flask import Blueprint, jsonify, request
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from orchestrator import get_db
 from orchestrator.api.schedules import _sync_scheduler
 from orchestrator.models import Vendor
+from orchestrator.pull import config as setup
 from orchestrator.schemas import VendorConfig
 
 bp = Blueprint("vendors", __name__, url_prefix="/api/v1/vendors")
@@ -26,11 +27,15 @@ def vendor_dict(v: Vendor) -> dict:
 
 
 def _validate_config(identifier: str, config: dict) -> tuple[dict | None, str | None]:
+    config = config or {}
     try:
-        VendorConfig.model_validate({"identifier": identifier, **(config or {})})
-    except ValidationError as exc:
+        if "mode" in config:  # says how it is searched: by workers, or by asking its API
+            setup.check(identifier, config)
+        else:
+            VendorConfig.model_validate({"identifier": identifier, **config})
+    except ValueError as exc:  # pydantic's ValidationError is one
         return None, str(exc)
-    return config or {}, None
+    return config, None
 
 
 @bp.get("")

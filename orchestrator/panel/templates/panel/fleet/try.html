@@ -1,0 +1,9 @@
+{% extends "panel/base.html" %}
+{% import "panel/_parts.html" as ui %}
+{% block title %}Trying a vendor's API{% endblock %}
+{% block crumbs %}{{ ui.crumbs([('Fleet', url_for('fleet.index')), ('Vendor setup', url_for('fleet.vendors')), ('Trying an API', none)]) }}{% endblock %}
+{% block lead %}What one call with the setup on the form came to. Nothing was saved.{% endblock %}
+{% block body %}
+{% include "panel/fleet/_try.html" %}
+<p style="margin-top:14px"><a class="btn" href="javascript:history.back()">Back to the form</a></p>
+{% endblock %}

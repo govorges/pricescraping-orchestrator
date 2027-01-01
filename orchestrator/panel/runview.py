@@ -34,7 +34,16 @@ _ERRORS = {
     "DeadLetter": ("Gave up", "Every attempt failed"),
     "LostMessage": ("Gave up", "The run vanished from the queue without a result"),
     "TimeoutError": ("Failed", "The page took too long to load"),
+    # a vendor asked through its API (orchestrator.pull.errors)
+    "ApiKeyMissing": ("No key", "The key for this vendor's API is not set"),
+    "ApiSignInFailed": ("Key refused", "The vendor's API did not accept the key"),
+    "ApiRefused": ("Refused", "The vendor's API does not allow this key to search"),
+    "ApiLimitReached": ("Out of calls", "Today's calls of the vendor's API are used up"),
+    "ApiAnswerChanged": ("Failed", "The API's answer no longer looks the way the setup expects"),
+    "ApiError": ("Failed", "The vendor's API could not be asked"),
 }
+# of those, the ones whose own message says more than the line above: which variable, which answer
+_OWN_WORDS = ("ApiKeyMissing", "ApiSignInFailed", "ApiRefused", "ApiLimitReached", "ApiAnswerChanged", "ApiError")
 
 FINISHED = ("ok", "partial", "error", "dead")
 FAILED = ("error", "dead")
@@ -65,20 +74,39 @@ class RunView:
     def failed(self) -> bool:
         return self.job.status in FAILED
 
+    @property
+    def pulled(self) -> bool:
+        """Carried out by the orchestrator asking the vendor's API, not by a worker."""
+        return self.job.source == "api"
+
+    @property
+    def by(self) -> str:
+        """Who carried the run out, in a few words; empty while nobody has."""
+        if self.pulled:
+            calls = self.job.api_calls
+            return "The orchestrator" + (f", {fmt.count(calls, 'call')}" if calls else "")
+        return self.job.node_id or ""
+
 
 def describe(job: Job, obs: PriceObservation | None = None, anomalies: int = 0) -> RunView:
     word, level = _STATUS.get(job.status, (job.status.capitalize(), "idle"))
     found = obs.listings_found if obs else None
     kept = obs.listings_kept if obs else None
     median = obs.price_median if obs else None
+    pulled = job.source == "api"
     if job.status in FAILED:
         word, result = _ERRORS.get(job.error_type or "", (word, job.error_message or job.error_type or "No reason was recorded"))
+        if job.error_type in _OWN_WORDS and job.error_message:
+            result = job.error_message
     elif job.status == "queued":
-        result = "Waiting for a free worker"
+        result = "Waiting for the orchestrator to ask the API" if pulled else "Waiting for a free worker"
     elif job.status == "running":
-        result = f"On {job.node_id}" if job.node_id else "A worker has it"
+        if pulled:
+            result = "The orchestrator is asking the API"
+        else:
+            result = f"On {job.node_id}" if job.node_id else "A worker has it"
     elif job.status == "canceled":
-        result = "Taken off the queue"
+        result = "Stopped before it was asked" if pulled else "Taken off the queue"
     elif obs is None:
         result = "No price summary was stored"
     else:
@@ -95,6 +123,11 @@ def describe(job: Job, obs: PriceObservation | None = None, anomalies: int = 0) 
         job=job, status=word, level=level, result=result, at=as_utc(job.result_at or job.created_at),
         median=median, found=found, kept=kept, anomalies=anomalies, excluded=bool(obs and obs.excluded),
     )
+
+
+def error_words(kind: str | None) -> tuple[str, str]:
+    """The status word and the sentence for an error type; the type itself if it is not known."""
+    return _ERRORS.get(kind or "", ("Failed", kind or "No reason was recorded"))
 
 
 def describe_all(db: Session, jobs: list[Job]) -> list[RunView]:

@@ -78,7 +78,7 @@ you deploy it, name a version, so that what runs only changes when you change it
 ```bash
 docker run -d -p 8000:8000 -v orchestrator-data:/data --env-file .env \
   -e DATABASE_URL=sqlite:////data/orchestrator.db \
-  ghcr.io/govorges/pricescraping-orchestrator:0.3.1 \
+  ghcr.io/govorges/pricescraping-orchestrator:0.4.0 \
   sh -c "alembic upgrade head && python -m orchestrator --scheduler"
 ```
 
@@ -128,11 +128,12 @@ on a missing/invalid field.
 
 | table | purpose |
 |---|---|
-| `vendor` | panel-managed frogscraper vendor config (`config` JSON) |
+| `vendor` | panel-managed vendor setup (`config` JSON): frogscraper blocks for its search page, an `api` block for its API, `mode` says which is used |
 | `category` | scoped extra-exclude phrases + price guard rails shared by a group of query objects |
 | `query_object` | panel-managed Include/Exclude filter spec, optionally tagged with a `category` |
 | `schedule` | `vendor` × `query_object` × cron × options |
-| `job` | one enqueued job: `queued` → `running` → `ok`/`partial`/`error`/`dead`/`canceled` |
+| `job` | one run: `queued` → `running` → `ok`/`partial`/`error`/`dead`/`canceled`. `source` is `worker` (went through the queue) or `api` (the orchestrator asked the vendor's API) |
+| `api_usage` | calls made to a vendor's API per day, in the time zone its limit is counted in |
 | `price_observation` | daily price bucket |
 | `listing` | per-job listing detail, tagged `listing_type` (`auction`/`buy_now`/`unknown`) and linked to its `tracked_listing` |
 | `tracked_listing` | one real-world item, identified across scrapes by its canonicalised URL |
@@ -265,7 +266,55 @@ Started in-process with `--scheduler` (**run exactly one** such process).
 * **retention** — with `RETENTION_DAYS` set, old runs are deleted nightly. Tracked listings and
   their price history are kept.
 
+* **API runs** — every `API_POLL_INTERVAL_S`, runs waiting at a vendor that is asked through
+  its API are carried out, one after another; see below.
+
 Schedule CRUD re-syncs the live scheduler automatically.
+
+---
+
+## API vendors  ([`orchestrator/pull/`](orchestrator/pull/))
+
+A vendor is searched in one of two ways, chosen on its page under **How it is searched**:
+
+* **Read its search page** — a worker opens the page in a browser. The job goes through the queue.
+* **Ask its API** — the orchestrator sends the request itself. No worker and no queue take
+  part: the run is a `job` row with `source = api`, picked up by the scheduler process and
+  stored through the same code as a worker's result, so prices, tracked listings, anomalies
+  and alerts behave the same.
+
+Both setups are kept on the vendor; `mode` in its `config` says which one is used. Nothing in
+the code knows a particular shop: an API vendor is described by its `api` block, which the
+form on the vendor's page writes field by field and which can also be pasted as JSON.
+[`config/ebay_api.example.json`](config/ebay_api.example.json) is the block for eBay's Browse API.
+
+| part | what it says |
+|---|---|
+| `auth` | `kind`: `none`, `client_credentials` (an ID and a secret are traded for a token at `token_url`, which is reused until shortly before it ends) or `header` (a key sent as it is). The key itself is never stored: the setup gives the **name** of an environment variable, and the name must start with `VENDOR_` |
+| `request` | `url` (must be `https://`), `headers`, `params`, `page_size`, `max_calls` per run, `max_offset` |
+| `response` | `items`: the path to the list of listings; `total`: the path to the count; `fields`: for each field a `path` inside a listing, a `type` (`text`, `link`, `image`, `price`, `additive_price`), and optionally `required`, `ignore_filter` and a `map` of the API's words to others |
+| `limits` | `per_day`, the `timezone` the API counts its day in, `min_gap_ms` between calls |
+
+A parameter or header value can carry `{{query}}`, `{{price_min}}`, `{{price_max}}`,
+`{{page_size}}`, `{{offset}}` and `{{page}}`. A value whose placeholder has nothing to put in
+is left out whole, so a product without an upper price sends no price filter; `{{price_min|0}}`
+gives a fallback instead. A parameter given as a list is sent joined with commas.
+
+**Keys.** Set the variables the setup names in the orchestrator's environment and restart it,
+for eBay `VENDOR_EBAY_CLIENT_ID` and `VENDOR_EBAY_CLIENT_SECRET`. The vendor's page shows
+whether each is set, never its value.
+
+**Trying it.** "Ask once" on the vendor's page makes one call with what is on the form, saved
+or not, and shows the first listings as the setup reads them next to the first one as the API
+sent it. It counts as a call.
+
+**Limits.** Every call is counted per day. When the count reaches `per_day`, or the API answers
+429, the vendor's schedules are skipped until the day turns over; Today says so. A schedule's
+"pages" option is the number of calls one run may make.
+
+**When it goes wrong** a run ends with one of `ApiKeyMissing`, `ApiSignInFailed`, `ApiRefused`
+(401/403 on the search), `ApiLimitReached`, `ApiAnswerChanged` (the list is not where the setup
+says) or `ApiError`. A timeout or a 5xx is tried twice more first.
 
 ---
 
@@ -356,6 +405,8 @@ See [`.env.example`](.env.example). Key ones:
 | `PROVIDER` | `local` | `local` \| `portainer` \| `salad` |
 | `PORTAINER_URL` / `PORTAINER_API_KEY` / `PORTAINER_ENVIRONMENTS` / `PORTAINER_VERIFY_TLS` | — / — / all / `true` | Portainer provider |
 | `ALERT_WEBHOOK_URL` / `ALERT_MIN_SEVERITY` / `PUBLIC_URL` | — / `high` / — | see Alerts |
+| `VENDOR_…` | — | keys of vendors asked through their API, under the names their setup gives; see API vendors |
+| `API_POLL_INTERVAL_S` / `API_TIMEOUT_S` | `3` / `15` | how often waiting API runs are picked up / seconds one request may take |
 | `REVIEW_MODE` / `REVIEW_MODEL` / `REVIEW_EFFORT` | `suggest` / `claude-opus-5-6` / `medium` | see Review by Claude |
 | `REVIEW_APPLY_ACTIONS` | `dismiss,confirm,hide_listing,exclude_run,include_run,rerun,retry` | what Claude may carry out itself in `apply` mode |
 | `REVIEW_INTERVAL_MIN` / `REVIEW_MAX_ITEMS` / `REVIEW_RECHECK_HOURS` | `30` / `25` / `24` | how often, how many per pass, and when an item left for a person is looked at again |
@@ -383,12 +434,14 @@ orchestrator/
   classify.py        classify_listing_type(): auction / buy_now / unknown (pure)
   urlnorm.py         canonical_url(): strip session/tracking query args (pure)
   timeutil.py        as_utc() / iso_utc(): stamp UTC back on SQLite-naive datetimes
+  pull/              vendors asked through their API: config · template · auth · client · read · search · usage · runner
+  listing_filter.py  the worker's include/exclude/price-band filter, for listings the orchestrator reads itself
   provisioning/      base (interface) · local (Docker SDK) · portainer · salad (REST) · sync (node rows)
   api/               ingest · vendors · categories · queries · schedules · jobs ·
                      listings · tracked · nodes · stats · metrics
   ui/                views.py + Jinja templates + vendored htmx / uPlot
 migrations/          Alembic
-config/              seed.example.json
+config/              seed.example.json · ebay_api.example.json (an API vendor's setup)
 scripts/             seed_db.py · mock_worker.py
 tests/               offline unit + contract tests
 ```

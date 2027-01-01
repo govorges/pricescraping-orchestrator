@@ -77,17 +77,25 @@ def ingest_scrape_result():
     except ValidationError as exc:
         return jsonify({"error": "invalid result", "detail": exc.errors(include_url=False)}), 422
 
+    settings = current_app.config["SETTINGS"]
+    alerts.send(store_result(get_db(), result, settings), settings)
+    return jsonify({"accepted": True}), 202
+
+
+def store_result(db, result: ScrapeResultIn, settings) -> list[dict]:
+    """Store a run's result and commit: the run, its price summary, its listings, and what
+    the anomaly checks make of it. Returns the alerts to send.
+
+    A worker's result arrives here through the endpoint above; a run the orchestrator
+    carried out itself (:mod:`orchestrator.pull.runner`) is stored the same way."""
     result = _drop_parts_listings(result)
-    db = get_db()
     _upsert_job(db, result)  # first: the listings below reference it
     db.flush()
     _upsert_observation(db, result)
     _replace_listings(db, result)
     _replace_dropped_listings(db, result)
-    events = _detect_anomalies(db, result)
+    events = _detect_anomalies(db, result, settings)
     db.commit()
-    alerts.send(events, current_app.config["SETTINGS"])
-
     log.info(
         "ingested job=%s vendor=%s status=%s kept=%s",
         result.job_id,
@@ -95,10 +103,10 @@ def ingest_scrape_result():
         result.status,
         result.metrics.listings_kept,
     )
-    return jsonify({"accepted": True}), 202
+    return events
 
 
-def _detect_anomalies(db, result: ScrapeResultIn) -> list[dict]:
+def _detect_anomalies(db, result: ScrapeResultIn, settings) -> list[dict]:
     """Run the anomaly checks for this run inside a savepoint: a bug in a
     check must never cost us the scrape result itself. Returns the alerts to
     send once the result is committed."""
@@ -111,7 +119,6 @@ def _detect_anomalies(db, result: ScrapeResultIn) -> list[dict]:
             db.flush()  # ids, for links
             q = db.get(QueryObject, result.query_object_id)
             product = q.content or q.id if q else result.query_object_id
-            settings = current_app.config["SETTINGS"]
             return [e for a in created if (e := alerts.anomaly_event(a, product, settings))]
     except Exception:  # noqa: BLE001
         log.exception("anomaly detection failed for job=%s", result.job_id)

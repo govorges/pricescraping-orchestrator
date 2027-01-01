@@ -7,7 +7,8 @@
 <dl class="kv">
   <dt>Product</dt><dd><a href="{{ url_for('prices.product', qid=job.query_object_id) }}"><b>{{ pname(job.query_object_id) }}</b></a></dd>
   <dt>Vendor</dt><dd><a href="{{ url_for('fleet.vendor', identifier=job.vendor_id) }}"><b>{{ vname(job.vendor_id) }}</b></a></dd>
-  <dt>Worker</dt><dd>{% if d.node %}<a href="{{ url_for('fleet.index') }}#node-{{ d.node }}"><b>{{ d.node }}</b></a>{% elif d.view.open %}None yet{% else %}Not recorded{% endif %}</dd>
+  {% if d.view.pulled %}<dt>Carried out by</dt><dd>The orchestrator, through the vendor's API{% if job.api_calls %} · {{ job.api_calls }} call{{ 's' if job.api_calls != 1 }}{% endif %}</dd>
+  {% else %}<dt>Worker</dt><dd>{% if d.node %}<a href="{{ url_for('fleet.index') }}#node-{{ d.node }}"><b>{{ d.node }}</b></a>{% elif d.view.open %}None yet{% else %}Not recorded{% endif %}</dd>{% endif %}
   <dt>Started by</dt><dd>{{ d.started_by }}{% if d.origin %} · <a href="{{ url_for('activity.schedules', edit=('product:' if job.schedule_id else 'category:') ~ d.origin.id) }}">{{ d.origin.cron | cron_words }}</a>{% endif %}</dd>
   <dt>Queued</dt><dd>{{ ui.when(job.created_at) }}</dd>
   {% if job.result_at %}<dt>Finished</dt><dd>{{ ui.when(job.result_at) }}{% if job.duration_ms is not none %} · took {{ job.duration_ms | duration }}{% endif %}</dd>{% endif %}

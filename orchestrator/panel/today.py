@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from orchestrator import get_db, pricestats, scheduler
 from orchestrator.models import CategorySchedule, Job, Node, QueryObject, Schedule, Vendor
-from orchestrator.panel import attention, fmt, runview, workers
+from orchestrator.panel import attention, fmt, pulled, runview, workers
 from orchestrator.panel.shell import back, bp, queue_stats, render, settings
 from orchestrator.panel.upcoming import upcoming
 from orchestrator.runs import has_open_run
@@ -47,6 +47,7 @@ def today():
         next=upcoming(db, limit=5),
         schedules_on=sum(db.scalar(select(func.count()).select_from(m).where(m.enabled)) or 0 for m in (Schedule, CategorySchedule)),
         nodes=nodes,
+        apis=list(pulled.all_facts(db, db.scalars(select(Vendor).order_by(Vendor.name)).all()).values()),
         elsewhere=sum(1 for w in online if w.node not in known),  # workers nobody started from here
         n_products=len(products),
         n_vendors=db.scalar(select(func.count()).select_from(Vendor).where(Vendor.enabled)) or 0,

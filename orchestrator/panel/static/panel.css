@@ -184,6 +184,7 @@ a.line:hover { color: inherit; background: var(--fill); box-shadow: -12px 0 0 va
 .empty .actions { justify-content: center; margin-top: 8px; }
 .bar { height: 6px; border-radius: 2px; background: var(--fill); overflow: hidden; }
 .bar > i { display: block; height: 100%; border-radius: 2px; background: var(--ink); transition: width .4s; }
+.bar.warn > i { background: var(--warn); }
 .fillbox .bar { background: var(--bg); }
 .fillbox { background: var(--fill); border-radius: 4px; padding: 10px 12px; }
 .sec.fillbox { background: var(--panel); }
@@ -299,3 +300,25 @@ svg.bars g:hover .slot { fill: var(--fill); }
 /* a list of runs wrapped for swapping still starts flush under its band */
 .sec > .sec-head:first-child:has(+ div > .arow:first-child) { margin-bottom: 0; }
 .sec-head + div > .arow:first-child { border-top: 0; }
+
+/* A vendor is searched one of two ways; its form shows the fields of the way that is chosen.
+   Both sets stay in the form and are sent, so nothing typed in the other is lost. */
+.modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
+.mode { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); cursor: pointer; }
+.mode:hover { border-color: var(--soft); }
+.mode:has(input:checked) { border-color: var(--ink); }
+.mode input { margin-top: 3px; }
+.mode b { display: block; }
+.mode .lbl { display: block; font-weight: 400; }
+form:has(input[name=mode][value=api]:checked) .only-scrape,
+form:has(input[name=mode][value=scrape]:checked) .only-api { display: none; }
+/* the sign-in's fields follow the kind of sign-in chosen */
+fieldset:has(select[name=api_auth] option[value=none]:checked) :is(.when-token, .when-key, .when-signed),
+fieldset:has(select[name=api_auth] option[value=client_credentials]:checked) .when-key,
+fieldset:has(select[name=api_auth] option[value=header]:checked) .when-token { display: none; }
+.form p.hint, .form .hint code, .form p code { font-size: 12px; }
+.form p.hint { color: var(--soft); margin: 0; }
+.form code { font-family: var(--mono); background: var(--fill); padding: 0 3px; border-radius: 2px; }
+.htmx-indicator { visibility: hidden; }
+.htmx-request.htmx-indicator, .htmx-request .htmx-indicator { visibility: visible; }
+.try { margin-top: 4px; }

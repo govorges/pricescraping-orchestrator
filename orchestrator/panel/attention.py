@@ -27,7 +27,7 @@ from orchestrator.models import (
     QueryObject,
     Vendor,
 )
-from orchestrator.panel import fmt
+from orchestrator.panel import fmt, pulled
 from orchestrator.panel.runview import FINISHED
 from orchestrator.panel.shell import back, bp, product_name, vendor_name
 from orchestrator.panel.shell import settings as current_settings
@@ -41,7 +41,7 @@ _LOOKBACK = 12
 _RANK = {"crit": 0, "warn": 1, "info": 2}
 _SEVERITY_LEVEL = {"high": "crit", "med": "warn", "low": "info"}
 KIND_WORDS = {
-    "system": "System", "vendor": "Vendor", "node": "Workers", "dead": "Failed runs", "empty": "No listings",
+    "system": "System", "vendor": "Vendor", "api": "Vendor API", "node": "Workers", "dead": "Failed runs", "empty": "No listings",
     "unscheduled": "Schedules", "outlier": "Outlier listing", "move": "Median move", "cut": "Price cut",
     "target": "Target price", "health": "Scrape health",
 }
@@ -162,13 +162,19 @@ def _failing_vendors(db: Session) -> list[Item]:
         if len(failed) < VENDOR_STREAK or vendor_id in off:
             continue
         name, latest = vendor_name(vendor_id), failed[0]
-        blocked = sum(1 for r in failed if r.error_type == "ChallengePage") * 2 > len(failed)
+        kinds = Counter(r.error_type for r in failed)
+        if kinds["ApiKeyMissing"] + kinds["ApiLimitReached"] == len(failed):
+            continue  # a missing key or a used-up day is one item of its own, with what to do about it
+        blocked = kinds["ChallengePage"] * 2 > len(failed)
+        refused = (kinds["ApiRefused"] + kinds["ApiSignInFailed"]) * 2 > len(failed)
         nodes = {r.node_id for r in failed if r.node_id}
         where = f" on {next(iter(nodes))}" if len(nodes) == 1 else ""
         many = f"{len(failed)}+" if len(failed) >= _LOOKBACK else str(len(failed))
         items.append(Item(
             f"vendor:{vendor_id}", "vendor", "crit",
-            f"{name} is answering with a block page" if blocked else f"{name} has failed its last {many} runs",
+            f"{name} is answering with a block page" if blocked
+            else f"{name}'s API is refusing the key" if refused
+            else f"{name} has failed its last {many} runs",
             f"{many} runs in a row failed{where}, the latest {fmt.ago(latest.result_at or latest.created_at)}. "
             "Pausing it stops its schedules until you turn it back on.",
             at=as_utc(latest.result_at or latest.created_at), vendor_id=vendor_id,
@@ -176,6 +182,37 @@ def _failing_vendors(db: Session) -> list[Item]:
                    Link(name, url_for("fleet.vendor", identifier=vendor_id))],
             acts=[Act("pause", f"Pause {name}", primary=True)],
         ))
+    return items
+
+
+def _api_vendors(db: Session) -> list[Item]:
+    """Vendors the orchestrator asks itself that it cannot ask right now, and why."""
+    vendors = list(db.scalars(select(Vendor).where(Vendor.enabled.is_(True)).order_by(Vendor.name, Vendor.identifier)))
+    items: list[Item] = []
+    for vendor_id, f in pulled.all_facts(db, vendors).items():
+        name = vendor_name(vendor_id)
+        links = [Link(name, url_for("fleet.vendor", identifier=vendor_id))]
+        if f.problem:
+            items.append(Item(
+                f"api:setup:{vendor_id}", "api", "crit", f"{name}'s API setup cannot be used",
+                f"{f.problem}. Its runs fail until the setup is fixed.", vendor_id=vendor_id, links=links,
+                acts=[Act("pause", f"Pause {name}")],
+            ))
+        elif f.missing:
+            items.append(Item(
+                f"api:key:{vendor_id}", "api", "crit", f"{name} cannot be asked: its key is not set",
+                f"{' and '.join(f.missing)} {'has' if len(f.missing) == 1 else 'have'} no value. Set "
+                f"{'it' if len(f.missing) == 1 else 'them'} as "
+                f"{'a variable' if len(f.missing) == 1 else 'variables'} of the orchestrator and restart it.",
+                vendor_id=vendor_id, links=links, acts=[Act("pause", f"Pause {name}")],
+            ))
+        elif f.spent:
+            said = f"{f.calls:,} of {f.per_day:,} made" if f.per_day and f.calls >= f.per_day else "its API says the limit is reached"
+            items.append(Item(
+                f"api:calls:{vendor_id}:{f.resets_at:%Y%m%d}", "api", "warn", f"{name} has no API calls left today",
+                f"{said[0].upper()}{said[1:]}. Its schedules are skipped and start again by themselves "
+                f"{fmt.until(f.resets_at)}.", vendor_id=vendor_id, links=links,
+            ))
     return items
 
 
@@ -295,7 +332,7 @@ def collect(db: Session, settings: Settings, queue_stats: dict | None = None, *,
         items += [i for i in _empty_products(db, set()) if i.product_id == product_id]
         items += [i for i in _unscheduled(db) if i.product_id == product_id]
     elif vendor_id:
-        items = [i for i in _failing_vendors(db) if i.vendor_id == vendor_id]
+        items = [i for i in _api_vendors(db) + _failing_vendors(db) if i.vendor_id == vendor_id]
     else:
         # the whole list is asked for several times while one page is built
         if has_request_context() and "attention_all" in g:
@@ -305,7 +342,7 @@ def collect(db: Session, settings: Settings, queue_stats: dict | None = None, *,
                 queue_stats = queue.stream_stats(settings=settings)
             except Exception as exc:  # noqa: BLE001
                 queue_stats = {"error": str(exc)}
-        vendors = _failing_vendors(db)
+        vendors = _api_vendors(db) + _failing_vendors(db)
         items = _system(db, queue_stats) + vendors
         items += _empty_products(db, {i.vendor_id for i in vendors})
         items += _anomalies(db) + _unscheduled(db)
@@ -335,8 +372,9 @@ def act(db: Session, settings: Settings, key: str, action: str, *, phrase: str =
                 raise ValueError("this run has been deleted, so it can't be run again")
             runs.rerun(db, job, scheduled_by="panel:anomaly-rerun", settings=settings)
         return anomalies.resolve(db, a, action, phrase=phrase)
-    if kind == "vendor" and action == "pause":
-        vendor = db.get(Vendor, ref)
+    if kind in ("vendor", "api") and action == "pause":
+        # "vendor:<id>", or "api:<what>:<id>" for a vendor asked through its API
+        vendor = db.get(Vendor, ref.partition(":")[2] if kind == "api" else ref)
         if vendor is None:
             raise ValueError("that vendor no longer exists")
         vendor.enabled = False

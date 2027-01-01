@@ -1,0 +1,35 @@
+{# What one trial call of an API setup came to. Swapped into the vendor form, or shown on a page of its own. #}
+{% set o = outcome %}
+<div class="try">
+{% if error and not (o and o.found) %}
+  <div class="notice"><i class="dot crit"></i><div class="body"><b>{{ kind or 'That setup cannot be tried' }}</b><div class="lbl">{{ error }}</div></div></div>
+{% else %}
+  <div class="notice"><i class="dot {{ 'warn' if error or not o.found else 'ok' }}"></i><div class="body">
+    <b>{% if o.total is not none %}{{ '{:,}'.format(o.total) }} match "{{ words }}"{% else %}The API answered for "{{ words }}"{% endif %}</b>
+    <div class="lbl">{{ o.found }} listing{{ 's' if o.found != 1 }} came back in this call; {{ o.listings | length }} could be read{% if o.dropped %}, {{ o.dropped | length }} could not{% endif %}.
+      A product's own phrases and price band are applied when it is searched, not here.{% if error %} Then: {{ error }}{% endif %}</div></div></div>
+  {% if o.listings %}
+  <div class="scroll" style="margin-top:8px">
+    <table class="t">
+      <thead><tr><th scope="col">As this setup reads them</th><th scope="col" class="r">Price</th><th scope="col">Other fields</th></tr></thead>
+      <tbody>
+        {% for x in o.listings[:5] %}
+        <tr><td>{% if x.link %}<a href="{{ x.link }}" rel="noreferrer noopener" target="_blank">{{ x.title or x.link }}</a>{% else %}{{ x.title or '(no title)' }} <span class="crit">no link</span>{% endif %}{% if not x.image %} <span class="lbl">no image</span>{% endif %}</td>
+          <td class="r num">{{ x.price | money }}</td>
+          <td class="lbl">{% for k, v in x.extra.items() %}{{ k }}: {{ v }}{{ ' · ' if not loop.last }}{% else %}none{% endfor %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if o.listings | length > 5 %}<p class="lbl" style="margin-top:4px">The first 5 of {{ o.listings | length }}.</p>{% endif %}
+  {% endif %}
+  {% if o.dropped %}
+  <details style="margin-top:8px"><summary>{{ o.dropped | length }} could not be read</summary>
+    {% for d in o.dropped[:10] %}<div class="line"><span class="grow">{{ d.title or '(no title)' }}</span><span class="lbl">{{ d.reason }}</span></div>{% endfor %}</details>
+  {% endif %}
+  {% if first_item %}
+  <details style="margin-top:8px"><summary>The first listing, as the API sent it</summary><pre class="log" style="margin-top:6px; max-height:420px; overflow:auto">{{ first_item }}</pre></details>
+  {% elif not error %}<p class="lbl" style="margin-top:8px">Nothing matched, so there is no listing to show. Try other words to see how one is read.</p>{% endif %}
+{% endif %}
+{% if used %}<p class="lbl" style="margin-top:8px">{% if used.per_day %}{{ '{:,}'.format(used.calls) }} of {{ '{:,}'.format(used.per_day) }} calls made today.{% else %}{{ '{:,}'.format(used.calls) }} call{{ 's' if used.calls != 1 }} made today.{% endif %}</p>{% endif %}
+</div>

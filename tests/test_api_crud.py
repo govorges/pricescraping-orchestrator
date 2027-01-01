@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 VENDOR = {
     "identifier": "usa_ebay",
     "name": "eBay US",
@@ -37,6 +40,17 @@ def test_vendor_crud_roundtrip(client):
     assert len(client.get("/api/v1/vendors").get_json()) == 1
     assert client.delete("/api/v1/vendors/usa_ebay").status_code == 204
     assert client.get("/api/v1/vendors/usa_ebay").status_code == 404
+
+
+def test_a_vendor_asked_through_its_api_is_checked_as_one(client):
+    setup = json.loads((Path(__file__).parent.parent / "config" / "ebay_api.example.json").read_text(encoding="utf-8"))
+    r = client.post("/api/v1/vendors", json={"identifier": "usa_ebay", "config": setup})
+    assert r.status_code == 201 and r.get_json()["config"]["mode"] == "api"
+    setup["api"]["auth"]["client_secret_env"] = "DATABASE_URL"  # only a vendor's own variables can be named
+    r = client.patch("/api/v1/vendors/usa_ebay", json={"config": setup})
+    assert r.status_code == 422 and "VENDOR_" in r.get_json()["detail"]
+    r = client.patch("/api/v1/vendors/usa_ebay", json={"config": {"mode": "carrier-pigeon"}})
+    assert r.status_code == 422
 
 
 def test_vendor_rejects_bad_config(client):

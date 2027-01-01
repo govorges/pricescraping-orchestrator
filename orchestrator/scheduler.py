@@ -26,7 +26,7 @@ from orchestrator.models import CategorySchedule, Schedule, Vendor
 from orchestrator.provisioning import NodeInfo, Provisioner, ProvisioningError
 from orchestrator.provisioning.sync import open_provisioner, sync_nodes
 from orchestrator.queue import stream_stats
-from orchestrator.runs import enqueue_run, has_open_run, reconcile_runs
+from orchestrator.runs import enqueue_run, has_open_run, out_of_calls, reconcile_runs
 from orchestrator.settings import Settings, get_settings
 
 log = get_logger("orchestrator.scheduler")
@@ -37,6 +37,9 @@ _lock = threading.Lock()
 
 _RECONCILE_ID = "reconcile"
 _RETENTION_ID = "retention"
+_PULL_ID = "api-runs"
+# ids of the cron jobs that belong to schedules; every other job is the scheduler's own
+_SCHEDULE_PREFIXES = ("schedule:", "catschedule:")
 
 
 class CrontabTrigger(BaseTrigger):
@@ -90,6 +93,11 @@ def _run_schedule(schedule_id: int) -> None:
             if not schedule.vendor.enabled:
                 log.info("schedule %s skipped: vendor %s is disabled", schedule_id, schedule.vendor_id)
                 return
+            if out_of_calls(db, schedule.vendor):
+                # a run would only fail; Today says the day is used up, once
+                log.info("schedule %s skipped: %s has no API calls left today", schedule_id, schedule.vendor_id)
+                _set_next_run(schedule)
+                return
             if has_open_run(db, schedule.vendor_id, schedule.query_object_id):
                 # with no workers up, every tick would otherwise add to a pile of stale scrapes
                 log.warning("schedule %s skipped: its previous run is still open", schedule_id)
@@ -112,6 +120,8 @@ def enqueue_for_category_schedule(
     )
     out: list[tuple[str, str]] = []
     for vendor in vendors:
+        if skip_open and out_of_calls(db, vendor):
+            continue  # a schedule's tick; asked for by hand, the runs are started and say why they fail
         for query in cs.category.queries:
             if skip_open and has_open_run(db, vendor.identifier, query.id):
                 continue
@@ -201,6 +211,16 @@ def _autoscale(settings: Settings, provisioner: Provisioner, nodes: list[NodeInf
             log.warning("autoscale: could not scale %s: %s", node.id, exc)
 
 
+def _run_api_runs() -> None:
+    """Carry out the runs of API vendors that are waiting (see orchestrator.pull.runner)."""
+    from orchestrator.pull import runner
+
+    try:
+        runner.run_waiting(_settings or get_settings())
+    except Exception:
+        log.exception("API runs could not be carried out")
+
+
 def _purge_expired() -> None:
     settings = _settings or get_settings()
     try:
@@ -231,6 +251,13 @@ def start_scheduler(settings: Settings | None = None) -> BackgroundScheduler:
         )
         if _settings.retention_days:
             sched.add_job(_purge_expired, "cron", hour=4, minute=17, id=_RETENTION_ID, coalesce=True)
+        from orchestrator.pull import runner
+
+        runner.recover()
+        sched.add_job(
+            _run_api_runs, "interval", seconds=_settings.api_poll_interval_s, id=_PULL_ID,
+            max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc),
+        )
         sched.start()
         _scheduler = sched
         reload_jobs()
@@ -264,7 +291,10 @@ def reload_jobs() -> None:
             else:
                 cs.next_run_at = None
 
-    existing = {j.id for j in _scheduler.get_jobs() if j.id not in (_RECONCILE_ID, _RETENTION_ID)}
+    # Only the schedules' own cron jobs are synced. Anything else on the scheduler (the
+    # reconcile pass, retention, API runs, Claude's review timer) is not a schedule and
+    # must survive a reload.
+    existing = {j.id for j in _scheduler.get_jobs() if j.id.startswith(_SCHEDULE_PREFIXES)}
 
     for job_id in existing - set(wanted):
         _scheduler.remove_job(job_id)

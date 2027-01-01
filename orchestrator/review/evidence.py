@@ -65,7 +65,11 @@ def _vendor(db: Session, vendor_id: str | None) -> dict | None:
     v = db.get(Vendor, vendor_id) if vendor_id else None
     if v is None:
         return None
-    return {"id": v.identifier, "name": v.name or v.identifier, "switched_on": bool(v.enabled)}
+    return {
+        "id": v.identifier, "name": v.name or v.identifier, "switched_on": bool(v.enabled),
+        "searched_by": "the orchestrator, asking the vendor's API (no worker and no browser is involved)"
+        if v.pulled else "workers, each reading the vendor's search page in a browser",
+    }
 
 
 def _run(db: Session, job_id: str | None) -> dict | None:
@@ -221,6 +225,8 @@ def describe(db: Session, settings: Settings, item, queue_stats: dict | None = N
     elif kind == "vendor":
         out["its_recent_runs"] = _recent_runs(db, vendor_id=item.vendor_id)
         out["workers_last_24_hours"] = _workers_last_day(db)
+    elif kind == "api":
+        out["its_recent_runs"] = _recent_runs(db, vendor_id=item.vendor_id)
     elif kind == "dead" and ":" in item.key:
         out.update(_dead(db, settings, item))
     elif kind == "empty" and item.product_id:
